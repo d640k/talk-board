@@ -314,8 +314,10 @@ $('#bCols').oninput=e=>{const b=cur();b.cols=+e.target.value;b.metaAt=Date.now()
 $('#bName').onchange=e=>{const v=e.target.value.trim();const b=cur();if(v){b.name=v;b.metaAt=Date.now();markDirty(b);save();render();}};
 $('#bDone').onclick=()=>$('#boardDlg').close();
 $('#bDelete').onclick=async()=>{const b=cur();
-  if(!confirm(b.drive?`Remove "${b.name}" from this phone? The Google Drive copy is kept.`:`Delete "${b.name}" and all its tiles?`))return;
-  for(const t of b.tiles){await mediaDel(t.imageId);await setVoice(t.id,null);}
+  if(!confirm(b.drive?`Remove "${b.name}" from this phone? The Google Drive copy and your recordings are kept.`:`Delete "${b.name}" and all its tiles and recordings?`))return;
+  // Removing a Drive board only takes it off this phone. Its recordings stay (here and in your Drive backup),
+  // so adding the board back brings them back. Only a real delete removes recordings.
+  for(const t of b.tiles){await mediaDel(t.imageId);if(!b.drive)await setVoice(t.id,null);}
   state.boards=state.boards.filter(x=>x.id!==b.id);
   for(const x of state.boards)for(const t of x.tiles)if(t.link===b.id)t.link='';
   state.current=state.boards[0].id;await save();$('#boardDlg').close();render();};
@@ -576,7 +578,7 @@ const ro=(b=cur())=>!!b?.drive?.readonly;
 function loadScript(src){return new Promise((res,rej)=>{const s=document.createElement('script');s.src=src;s.async=true;s.onload=res;s.onerror=()=>rej(new Error('Could not load Google sign-in.'));document.head.appendChild(s);});}
 function initGIS(){
   if(!gisReady)gisReady=loadScript('https://accounts.google.com/gsi/client').then(()=>{
-    tokenClient=google.accounts.oauth2.initTokenClient({client_id:GOOGLE.clientId,scope:'https://www.googleapis.com/auth/drive.file',callback:()=>{}});});
+    tokenClient=google.accounts.oauth2.initTokenClient({client_id:GOOGLE.clientId,scope:'https://www.googleapis.com/auth/drive.file',callback:()=>{}});}).catch(e=>{gisReady=null;throw e;});
   return gisReady;
 }
 // Tokens last an hour. A new one needs a popup, which browsers only allow right after a tap.
@@ -594,7 +596,7 @@ async function getToken(interactive){
 }
 async function gfetch(url,opts={}){
   const t=await getToken(false);
-  const r=await fetch(url,{...opts,headers:{...(opts.headers||{}),Authorization:'Bearer '+t}});
+  let r;try{r=await fetch(url,{...opts,headers:{...(opts.headers||{}),Authorization:'Bearer '+t}});}catch(e){throw new Error('offline');}
   if(r.status===401){gToken=null;throw new Error('auth');}
   if(r.status===404)throw new Error('gone');
   if(r.status===403)throw new Error('denied');
@@ -624,7 +626,7 @@ async function uploadBoard(b){
   const r=await gfetch(`${url}?uploadType=resumable&fields=id,version`,{method,
     headers:{'Content-Type':'application/json; charset=UTF-8','X-Upload-Content-Type':'application/json'},body:JSON.stringify(meta)});
   const loc=r.headers.get('Location');if(!loc)throw new Error('Upload failed');
-  const r2=await fetch(loc,{method:'PUT',body:blob});if(!r2.ok)throw new Error('Upload failed '+r2.status);
+  let r2;try{r2=await fetch(loc,{method:'PUT',body:blob});}catch(e){throw new Error('offline');}if(!r2.ok)throw new Error('Upload failed '+r2.status);
   return r2.json();
 }
 // Per-tile "newest edit wins". Deletions are kept as timestamps so a deleted tile doesn't come back.
@@ -656,7 +658,8 @@ async function syncBoard(b){
     d.version=meta.version;
     upload=!d.readonly&&boardJSON(b)!==boardJSON(remote.board);
   }
-  if(upload){const r=await uploadBoard(b);d.version=r.version;}
+  // Mark it first so a dropped connection mid-upload retries next time instead of losing the merge.
+  if(upload){d.dirty=true;const r=await uploadBoard(b);d.version=r.version;}
   d.dirty=(d.dirtyAt||0)>started;d.syncedAt=Date.now();d.error='';
 }
 function scheduleSync(){clearTimeout(syncTimer);syncTimer=setTimeout(()=>syncAll(false),3000);}
@@ -725,24 +728,25 @@ async function syncAll(interactive){
   if(!driveOn()||syncing)return;
   const list=state.boards.filter(b=>b.drive);
   if(!list.length&&!signedIn()){setSyncState('');return;}
+  if(!navigator.onLine){setSyncState('offline');return;}
   syncing=true;setSyncState('syncing');
   try{
     if(interactive)await getToken(true);
-    for(const b of list){try{await syncBoard(b);}catch(e){if(e.message==='auth')throw e;b.drive.error=e.message;}}
+    for(const b of list){try{await syncBoard(b);}catch(e){if(e.message==='auth'||e.message==='offline')throw e;b.drive.error=e.message;}}
     let voiceErr=false;
-    try{await syncVoice();state.voiceError='';}catch(e){if(e.message==='auth')throw e;state.voiceError=e.message;voiceErr=true;}
+    try{await syncVoice();state.voiceError='';}catch(e){if(e.message==='auth'||e.message==='offline')throw e;state.voiceError=e.message;voiceErr=true;}
     await save();await gcMedia();
     setSyncState(voiceErr||list.some(b=>b.drive.error)?'error':'ok');
-  }catch(e){setSyncState(e.message==='auth'?'auth':'error');}
+  }catch(e){setSyncState(e.message==='auth'?'auth':e.message==='offline'?'offline':'error');await save();}
   finally{syncing=false;}
   if(!$('#tileDlg').open)render();
   if($('#boardDlg').open)refreshDriveUI();
 }
 function setSyncState(s){syncState=s;const b=$('#syncBtn');
   b.hidden=!s;b.dataset.state=s;
-  b.textContent={ok:'☁ Synced',syncing:'↻ Syncing',error:'⚠ Sync',auth:'☁ Reconnect'}[s]||'';}
+  b.textContent={ok:'☁ Synced',syncing:'↻ Syncing',error:'⚠ Sync',auth:'☁ Reconnect',offline:'☁ Offline'}[s]||'';}
 function ago(t){if(!t)return 'never';const m=Math.round((Date.now()-t)/60000);return m<1?'just now':m<60?`${m} min ago`:`${Math.round(m/60)} h ago`;}
-const ERRORS={gone:'This board was deleted from Google Drive, or you no longer have access.',denied:'Google Drive refused access.'};
+const ERRORS={offline:'No internet connection. Changes will sync when you\'re back online.',gone:'This board was deleted from Google Drive, or you no longer have access.',denied:'Google Drive refused access.'};
 function refreshDriveUI(){
   const box=$('#bDrive');box.hidden=!driveOn();if(!driveOn())return;
   const d=cur().drive;
@@ -796,7 +800,7 @@ async function addRemoteBoard(fileId){
 let gapiReady=null;
 async function openPicker(fileId){
   await getToken(true);
-  if(!gapiReady)gapiReady=loadScript('https://apis.google.com/js/api.js').then(()=>new Promise(r=>gapi.load('picker',r)));
+  if(!gapiReady)gapiReady=loadScript('https://apis.google.com/js/api.js').then(()=>new Promise(r=>gapi.load('picker',r))).catch(e=>{gapiReady=null;throw e;});
   await gapiReady;
   const view=new google.picker.DocsView(google.picker.ViewId.DOCS).setMimeTypes('application/json').setMode(google.picker.DocsViewMode.LIST);
   if(fileId)view.setFileIds(fileId);
@@ -843,6 +847,8 @@ $('#boardBtn').onclick=openBoardDlg;
   state=await kvGet('state')||{boards:[{id:uid(),name:'Home',cols:4,tiles:[]}],current:null};
   normalize();
   if(navigator.storage?.persist)navigator.storage.persist().catch(()=>{});
+  // Keeps a copy of the app on the phone so it opens without a signal (see sw.js).
+  if('serviceWorker' in navigator)navigator.serviceWorker.register('sw.js').catch(()=>{});
   if(window.Sortable){
     sortable=Sortable.create($('#grid'),{animation:150,delay:150,delayOnTouchOnly:true,draggable:'.tile',
       ghostClass:'ghosting',disabled:true,
@@ -857,6 +863,8 @@ $('#boardBtn').onclick=openBoardDlg;
     if(add){$('#addBanner').dataset.id=add;$('#addBanner').hidden=false;}
     if(state.boards.some(b=>b.drive)||signedIn()){setSyncState(gToken?'ok':'auth');if(gToken)syncAll(false);}
     document.addEventListener('visibilitychange',()=>{if(document.visibilityState==='visible')syncAll(false);});
+    addEventListener('online',()=>syncAll(false));
+    addEventListener('offline',()=>{if(syncState)setSyncState('offline');});
     setInterval(()=>{if(document.visibilityState==='visible')syncAll(false);},60000);
   }
 })();
