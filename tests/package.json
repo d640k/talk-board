@@ -1,0 +1,6 @@
+{
+  "name": "talk-board-tests",
+  "private": true,
+  "description": "Test dependencies only: local copies of the CDN libraries the app loads. Run: cd tests && npm install && python3 run.py",
+  "devDependencies": { "cropperjs": "1.6.2", "sortablejs": "1.15.2" }
+}

@@ -1,0 +1,37 @@
+# The Playwright suite on every push to main (and on pull requests, or by hand from the Actions tab).
+# A failure fails the run, and GitHub emails the pusher. The whole suite takes under a minute, so it runs as one job.
+name: Tests
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+concurrency:
+  group: tests-${{ github.ref }}
+  cancel-in-progress: true   # a newer push supersedes a run still going
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-python@v6
+        with:
+          python-version: '3.12'
+      - uses: actions/setup-node@v5
+        with:
+          node-version: '20'
+      - name: Install test dependencies
+        run: |
+          pip install playwright==1.63.0
+          python -m playwright install --with-deps chromium
+          cd tests && npm install --no-audit --no-fund
+      - name: Run tests
+        run: python tests/run.py --shots
+      - name: Keep screenshots
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: screenshots
+          path: tests/out/*.png
+          if-no-files-found: ignore
