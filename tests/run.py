@@ -86,6 +86,9 @@ class FakeDrive:
         req = route.request; u = urlparse(req.url); q = parse_qs(u.query); m = req.method
         mid = re.search(r'/files/([^/?]+)', u.path); fid = mid and mid.group(1)
         j = lambda obj, status=200: route.fulfill(status=status, content_type='application/json', body=json.dumps(obj))
+        if u.path.endswith('/about'):
+            s.about_calls = getattr(s, 'about_calls', 0) + 1
+            return await j({'user': {'emailAddress': s.name + '@example.com'}})
         if '/permissions' in u.path:
             s.perms.append(json.loads(req.post_data)); return await j({'id': 'perm'})
         if m == 'DELETE':
@@ -112,6 +115,14 @@ class FakeDrive:
             return await j({'id': fid})
         return await j({'error': 'unhandled ' + m + ' ' + u.path}, 500)
 
+# A stand-in for Google's sign-in script. Each requestAccessToken call is one Google popup; it is recorded
+# in __gis.calls, and answers with a fresh one-hour token, or (mode 'cancel') as if the person closed the popup.
+FAKE_GIS = """window.__gis={calls:[],mode:'ok'};
+window.google={accounts:{oauth2:{initTokenClient(cfg){const c={callback:cfg.callback,error_callback:null,
+  requestAccessToken(o){__gis.calls.push(o||{});setTimeout(()=>{
+    if(__gis.mode==='ok')c.callback({access_token:'new'+__gis.calls.length,expires_in:3599});
+    else c.error_callback&&c.error_callback({type:'popup_closed'});},50);}};return c;}}}};"""
+
 # ---------------- pages ----------------
 
 SYMBOLS = [{'_id': 1000 + i} for i in range(30)]
@@ -119,16 +130,17 @@ SYMBOLS = [{'_id': 1000 + i} for i in range(30)]
 class Ctx:
     def __init__(s, pw, browser, url): s.pw, s.browser, s.url = pw, browser, url
 
-    async def page(s, dev=PHONE, drive=None, signed_in=False, storage=None, sw='block', browser=None, path=''):
+    async def page(s, dev=PHONE, drive=None, signed_in=False, storage=None, sw='block', browser=None, path='', gis=False, expired=False):
         c = await (browser or s.browser).new_context(**dev, service_workers=sw, accept_downloads=True)
-        await s.routes(c, drive)
+        await s.routes(c, drive, gis)
         pg = await c.new_page()
         pg.errors, pg.prompt_text = [], 'Board 2'
         pg.on('pageerror', lambda e: pg.errors.append(str(e)))
         pg.on('dialog', lambda d: asyncio.ensure_future(d.accept(pg.prompt_text) if d.type == 'prompt' else d.accept()))
         init = ''
         if drive or signed_in:  # a Google token that is still valid, as if signed in within the last hour
-            init += "localStorage.setItem('tb_google','1');localStorage.setItem('tb_token',JSON.stringify({t:'tok',exp:Date.now()+3.6e6}));"
+            exp = 'Date.now()-6e5' if expired else 'Date.now()+3.6e6'   # expired: signed in, but over an hour ago
+            init += "localStorage.setItem('tb_google','1');localStorage.setItem('tb_token',JSON.stringify({t:'tok',exp:%s}));" % exp
         if storage is not None:  # an older saved state, written before the app starts
             init += """indexedDB.open('talkboard',1).onupgradeneeded=e=>{const d=e.target.result;d.createObjectStore('kv');
               d.createObjectStore('media').put(new Blob(['old-voice'],{type:'audio/wav'}),'oldaud');d.objectStoreNames.contains('kv')&&
@@ -139,11 +151,12 @@ class Ctx:
         await pg.wait_for_timeout(150)
         return pg
 
-    async def routes(s, c, drive):
+    async def routes(s, c, drive, gis=False):
         lib = lambda p: (lambda r: r.fulfill(path=os.path.join(MODS, p)))
         await c.route(re.compile(r'cdnjs\.cloudflare\.com/.*Sortable\.min\.js'), lib('sortablejs/Sortable.min.js'))
         await c.route(re.compile(r'cdn\.jsdelivr\.net/npm/cropperjs@1\.6\.2/dist/cropper\.min\.js'), lib('cropperjs/dist/cropper.min.js'))
         await c.route(re.compile(r'cdn\.jsdelivr\.net/npm/cropperjs@1\.6\.2/dist/cropper\.min\.css'), lib('cropperjs/dist/cropper.min.css'))
+        if gis: await c.route(re.compile(r'accounts\.google\.com/gsi/client'), lambda r: r.fulfill(content_type='text/javascript', body=FAKE_GIS))
         await c.route(re.compile(r'accounts\.google\.com|apis\.google\.com'), lambda r: r.abort())
         await c.route(re.compile(r'api\.arasaac\.org'), lambda r: r.fulfill(content_type='application/json', body=json.dumps(SYMBOLS)))
         await c.route(re.compile(r'static\.arasaac\.org'), lambda r: r.fulfill(content_type='image/png', body=png(), headers={'Access-Control-Allow-Origin': '*'}))
@@ -478,6 +491,80 @@ async def drive_merge_rules(c):
         tiles:[{id:"r",label:"R",updatedAt:4},{id:"a",label:"A-old",updatedAt:2},{id:"x",label:"X",updatedAt:3}]};
       const m=mergeBoards(L,R);return {name:m.name,cols:m.cols,order:m.tiles.map(t=>t.label).join(",")}})()''')
     ok(r == {'name': 'Local', 'cols': 4, 'order': 'R,A-new,L'}, r)   # newest edit wins, deletes stick, newest order leads
+
+# ---------------- staying signed in to Google ----------------
+# Google's sign-in lasts an hour and a new one needs a popup, which only a tap can open.
+# The app renews on the next tap instead of waiting for Reconnect, but never on a tile tap while talking.
+
+async def gis_calls(pg): return await ev(pg, '__gis.calls.length')
+async def gis_loaded(pg): await pg.wait_for_function('typeof tokenClient!=="undefined"&&tokenClient')
+
+@test
+async def sign_in_renews_on_next_tap_after_it_ends(c):
+    me = FakeDrive('me')
+    A = await c.page(drive=me, gis=True, expired=True)   # signed in over an hour ago
+    await gis_loaded(A)
+    await ev(A, "cur().tiles.push({id:'t1',label:'eat',updatedAt:1});render()")
+    ok(await ev(A, 'syncState') == 'auth', 'with an ended sign-in, sync waits: ' + await ev(A, 'syncState'))
+    await A.locator('#grid .tile', has_text='eat').click(); await A.wait_for_timeout(200)
+    ok(await gis_calls(A) == 0, 'a tile tap while talking must not open Google\'s popup')
+    await A.click('#editBtn'); await A.wait_for_function('syncState==="ok"')
+    ok(await gis_calls(A) == 1, 'one tap elsewhere should renew sign-in once: %s' % await gis_calls(A))
+    ok(await ev(A, '__gis.calls[0].prompt') == '', 'a returning person should not be asked to consent again')
+    ok(await ev(A, 'gToken') == 'new1' and await A.text_content('#syncBtn') == '☁ Synced', await ev(A, 'gToken'))
+    await A.click('#editBtn'); await A.wait_for_timeout(200)
+    ok(await gis_calls(A) == 1, 'no popup while the new sign-in has time left')
+    ok(not A.errors, A.errors)
+
+@test
+async def sign_in_renews_before_it_ends(c):
+    me = FakeDrive('me')
+    A = await phone(c, me, gis=True); await gis_loaded(A)
+    await add_tile(A, 'eat'); await save_board_to_drive(A)
+    await ev(A, 'gTokenExp=Date.now()+5*60000')   # 5 minutes left
+    await A.click('#editBtn'); await A.wait_for_function('gToken==="new1"')
+    ok(await gis_calls(A) == 1 and await ev(A, 'gTokenExp-Date.now()>50*60000'), 'should renew with minutes to spare')
+
+@test
+async def sign_in_remembers_account_for_next_time(c):
+    me = FakeDrive('me')
+    A = await c.page(drive=me, gis=True, expired=True); await gis_loaded(A)
+    await A.click('#syncBtn'); await A.wait_for_function('localStorage.getItem("tb_gemail")')
+    ok(await ev(A, 'localStorage.getItem("tb_gemail")') == 'me@example.com', 'should keep the account email on the phone')
+    ok(await ev(A, '__gis.calls[0].hint') is None, 'nothing to hint the first time')
+    await ev(A, 'gToken=null;gTokenExp=0'); await A.click('#boardBtn'); await A.wait_for_function('__gis.calls.length===2')
+    ok(await ev(A, '__gis.calls[1].hint') == 'me@example.com', 'later sign-ins should name the same account so Google can skip its chooser')
+    ok(me.about_calls == 1, 'the email is read once: %s' % me.about_calls)
+
+@test
+async def sign_in_cancelled_does_not_nag(c):
+    me = FakeDrive('me')
+    A = await c.page(drive=me, gis=True, expired=True); await gis_loaded(A)
+    await ev(A, "__gis.mode='cancel'")
+    await A.click('#editBtn'); await A.wait_for_timeout(300)
+    ok(await gis_calls(A) == 1 and await ev(A, 'syncState') == 'auth', 'a cancelled popup leaves Reconnect showing')
+    await A.click('#editBtn'); await A.click('#editBtn'); await A.wait_for_timeout(300)
+    ok(await gis_calls(A) == 1, 'after a cancel, taps should not keep opening the popup: %s' % await gis_calls(A))
+    await ev(A, "__gis.mode='ok'"); await A.click('#syncBtn'); await A.wait_for_function('syncState==="ok"')
+    ok(await gis_calls(A) == 2, 'Reconnect opens exactly one popup: %s' % await gis_calls(A))
+    ok(not A.errors, A.errors)
+
+@test
+async def sign_in_ended_while_offline_waits(c):
+    me = FakeDrive('me')
+    A = await c.page(drive=me, gis=True, expired=True); await gis_loaded(A)
+    await A.context.set_offline(True); await A.wait_for_timeout(100)
+    await A.click('#editBtn'); await A.wait_for_timeout(200)
+    ok(await gis_calls(A) == 0, 'no popup with no connection')
+
+@test
+async def drive_401_forgets_stored_token(c):
+    me = FakeDrive('me')
+    A = await phone(c, me); await add_tile(A, 'eat'); await save_board_to_drive(A)
+    await A.context.route(re.compile(r'googleapis\.com'), lambda r: r.fulfill(status=401, body='{}'))
+    await sync(A)
+    ok(await ev(A, 'syncState') == 'auth', await ev(A, 'syncState'))
+    ok(not await ev(A, 'localStorage.getItem("tb_token")'), 'a refused token should not come back after a reload')
 
 # ---------------- offline app ----------------
 

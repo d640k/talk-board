@@ -581,23 +581,57 @@ function initGIS(){
     tokenClient=google.accounts.oauth2.initTokenClient({client_id:GOOGLE.clientId,scope:'https://www.googleapis.com/auth/drive.file',callback:()=>{}});}).catch(e=>{gisReady=null;throw e;});
   return gisReady;
 }
-// Tokens last an hour. A new one needs a popup, which browsers only allow right after a tap.
+// Tokens last an hour. A new one needs Google's popup, which browsers only allow right after a tap.
+// So the app renews on the next tap (see renewOnTap) instead of waiting for someone to press Reconnect.
+let tokenReq=null;
 async function getToken(interactive){
   if(gToken&&Date.now()<gTokenExp-60000)return gToken;
   if(!interactive)throw new Error('auth');
-  await initGIS();
-  return new Promise((res,rej)=>{
-    tokenClient.callback=r=>{if(r.error){rej(new Error('auth'));return;}
-      gToken=r.access_token;gTokenExp=Date.now()+r.expires_in*1000;lsSet('tb_google','1');
-      lsSet('tb_token',JSON.stringify({t:gToken,exp:gTokenExp}));res(gToken);};
-    tokenClient.error_callback=()=>rej(new Error('auth'));
-    tokenClient.requestAccessToken({prompt:lsGet('tb_google')?'':'consent'});
-  });
+  return requestToken();
+}
+// One popup at a time: a tap on Sync and the tap-to-renew share the same request.
+function requestToken(){
+  if(tokenReq)return tokenReq;
+  tokenReq=(async()=>{
+    await initGIS();
+    return await new Promise((res,rej)=>{
+      tokenClient.callback=r=>{if(r.error){rej(new Error('auth'));return;}
+        gToken=r.access_token;gTokenExp=Date.now()+r.expires_in*1000;lsSet('tb_google','1');
+        lsSet('tb_token',JSON.stringify({t:gToken,exp:gTokenExp}));res(gToken);rememberAccount();};
+      tokenClient.error_callback=()=>rej(new Error('auth'));
+      // hint names the account used last time, so Google can skip its account chooser.
+      const opts={prompt:signedIn()?'':'consent'},hint=lsGet('tb_gemail');
+      if(hint)opts.hint=opts.login_hint=hint;
+      tokenClient.requestAccessToken(opts);
+    });
+  })().finally(()=>{tokenReq=null;});
+  return tokenReq;
+}
+// The Google account email, kept only on this phone, to use as the hint above.
+function rememberAccount(){
+  if(lsGet('tb_gemail'))return;
+  gfetch(`${API}/about?fields=user(emailAddress)`).then(r=>r.json())
+    .then(j=>{if(j.user?.emailAddress)lsSet('tb_gemail',j.user.emailAddress);}).catch(()=>{});
+}
+// Renew on the next tap when sign-in has ended or ends within 10 minutes. Taps on tiles while
+// talking are skipped, so a popup never cuts off a word. After a cancelled or blocked popup,
+// wait 15 minutes before trying on a tap again (Reconnect still works any time).
+let renewFailedAt=0;
+const RENEW_EARLY=10*60000,RENEW_RETRY=15*60000;
+function wantsRenew(){
+  return driveOn()&&(signedIn()||state.boards.some(b=>b.drive))&&navigator.onLine
+    &&!(gToken&&Date.now()<gTokenExp-RENEW_EARLY);
+}
+function renewOnTap(e){
+  if(tokenReq||!tokenClient||!wantsRenew()||Date.now()-renewFailedAt<RENEW_RETRY)return;
+  if(!editing&&e.target?.closest?.('.tile'))return;
+  requestToken().then(()=>{renewFailedAt=0;syncAll(false);},
+    ()=>{renewFailedAt=Date.now();if(syncState&&!(gToken&&Date.now()<gTokenExp-60000))setSyncState('auth');});
 }
 async function gfetch(url,opts={}){
   const t=await getToken(false);
   let r;try{r=await fetch(url,{...opts,headers:{...(opts.headers||{}),Authorization:'Bearer '+t}});}catch(e){throw new Error('offline');}
-  if(r.status===401){gToken=null;throw new Error('auth');}
+  if(r.status===401){gToken=null;lsSet('tb_token','');throw new Error('auth');}
   if(r.status===404)throw new Error('gone');
   if(r.status===403)throw new Error('denied');
   if(!r.ok)throw new Error('Drive error '+r.status);
@@ -863,6 +897,7 @@ $('#boardBtn').onclick=openBoardDlg;
     if(add){$('#addBanner').dataset.id=add;$('#addBanner').hidden=false;}
     if(state.boards.some(b=>b.drive)||signedIn()){setSyncState(gToken?'ok':'auth');if(gToken)syncAll(false);}
     document.addEventListener('visibilitychange',()=>{if(document.visibilityState==='visible')syncAll(false);});
+    document.addEventListener('click',renewOnTap);
     addEventListener('online',()=>syncAll(false));
     addEventListener('offline',()=>{if(syncState)setSyncState('offline');});
     setInterval(()=>{if(document.visibilityState==='visible')syncAll(false);},60000);
