@@ -246,28 +246,31 @@ async def boards_create_switch_and_link(c):
 
 @test
 async def board_chips_all_fit_on_a_phone(c):
-    # Three boards plus the sync and Edit buttons on a 390 px phone: every board chip should be fully on screen
-    # (the row wraps instead of hiding chips off the right edge), in play mode and in edit mode.
+    # Three boards plus the sync and Edit buttons on a 390 px phone: every board chip should be fully on screen,
+    # with its whole name and clear of the buttons (the buttons drop to a second line when the chips need the room),
+    # in play mode and in edit mode.
     pg = await c.page()
     await editing(pg)
     for name in ('Bathroom', 'Breakfast'):
         pg.prompt_text = name
         await pg.click('.chip.add'); await pg.wait_for_timeout(150)
-    await ev(pg, "setSyncState('auth')")   # the widest sync label
     for mode in ('edit', 'play'):
-        if mode == 'play': await pg.click('#editBtn'); await ev(pg, "setSyncState('auth')")
+        if mode == 'play': await pg.click('#editBtn')
+        await ev(pg, "setSyncState('auth')")   # the widest sync label
         await pg.wait_for_timeout(100)
-        boxes = await ev(pg, """()=>{const r=e=>e.getBoundingClientRect();const row=$('#chips'),btn=$('#syncBtn');
-          return {w:innerWidth,row:r(row),scroll:row.scrollWidth-row.clientWidth,sync:r(btn),
-            chips:[...row.querySelectorAll('.chip')].map(e=>({t:e.textContent,b:r(e),sw:e.scrollWidth,cw:e.clientWidth,cut:e.scrollWidth>e.clientWidth+1})),
-            btns:[...document.querySelectorAll('header .hbtn')].filter(e=>!e.hidden).map(e=>[e.textContent,r(e).width])};}""")
-        ok(len(boxes['chips']) == (4 if mode == 'edit' else 3), f"{mode}: {[x['t'] for x in boxes['chips']]}")
-        ok(boxes['scroll'] <= 0, f"{mode}: the chip row should not need sideways scrolling ({boxes['scroll']} px hidden)")
+        boxes = await ev(pg, """()=>{const r=e=>{const b=e.getBoundingClientRect();return {l:b.left,r:b.right,t:b.top,b:b.bottom};};
+          return {w:document.documentElement.clientWidth,scroll:document.documentElement.scrollWidth-document.documentElement.clientWidth,
+            btns:[...document.querySelectorAll('header .hbtn')].filter(e=>!e.hidden).map(e=>[e.textContent,r(e)]),
+            chips:[...document.querySelectorAll('#chips .chip')].map(e=>({t:e.textContent,b:r(e),sw:e.scrollWidth,cw:e.clientWidth}))};}""")
+        names = [x['t'] for x in boxes['chips']]
+        ok(names == (['Home', 'Bathroom', 'Breakfast', '+ Board'] if mode == 'edit' else ['Home', 'Bathroom', 'Breakfast']), f"{mode}: {names}")
+        ok(boxes['scroll'] <= 0, f"{mode}: the page should not scroll sideways ({boxes['scroll']} px)")
         for ch in boxes['chips']:
             b = ch['b']
-            ok(b['left'] >= 0 and b['right'] <= boxes['row']['right'] + 0.5 and b['right'] <= boxes['sync']['left'],
-               f"{mode}: chip {ch['t']} is cut off or under the buttons: {b}")
-            ok(not ch['cut'], f"{mode}: chip {ch['t']} has its name cut short: {ch['sw']} > {ch['cw']}, row {boxes['row']['width']}, buttons {boxes['btns']}")
+            ok(b['l'] >= 0 and b['r'] <= boxes['w'], f"{mode}: chip {ch['t']} runs off the screen: {b}")
+            ok(ch['sw'] <= ch['cw'] + 1, f"{mode}: chip {ch['t']} has its name cut short: {ch['sw']} > {ch['cw']}")
+            for name, o in boxes['btns']:
+                ok(b['r'] <= o['l'] or o['r'] <= b['l'] or b['b'] <= o['t'] or o['b'] <= b['t'], f"{mode}: chip {ch['t']} overlaps {name}")
         await c.shot(pg, f'chips-{mode}')
 
 @test
