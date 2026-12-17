@@ -533,7 +533,7 @@ async def sign_in_remembers_account_for_next_time(c):
     await A.click('#syncBtn'); await A.wait_for_function('localStorage.getItem("tb_gemail")')
     ok(await ev(A, 'localStorage.getItem("tb_gemail")') == 'me@example.com', 'should keep the account email on the phone')
     ok(await ev(A, '__gis.calls[0].hint') is None, 'nothing to hint the first time')
-    await ev(A, 'gToken=null;gTokenExp=0'); await A.click('#boardBtn'); await A.wait_for_function('__gis.calls.length===2')
+    await ev(A, 'gToken=null;gTokenExp=0'); await A.click('#editBtn'); await A.wait_for_function('__gis.calls.length===2')
     ok(await ev(A, '__gis.calls[1].hint') == 'me@example.com', 'later sign-ins should name the same account so Google can skip its chooser')
     ok(me.about_calls == 1, 'the email is read once: %s' % me.about_calls)
 
