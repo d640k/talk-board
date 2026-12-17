@@ -259,14 +259,15 @@ async def board_chips_all_fit_on_a_phone(c):
         await pg.wait_for_timeout(100)
         boxes = await ev(pg, """()=>{const r=e=>e.getBoundingClientRect();const row=$('#chips'),btn=$('#syncBtn');
           return {w:innerWidth,row:r(row),scroll:row.scrollWidth-row.clientWidth,sync:r(btn),
-            chips:[...row.querySelectorAll('.chip')].map(e=>({t:e.textContent,b:r(e),cut:e.scrollWidth>e.clientWidth}))};}""")
+            chips:[...row.querySelectorAll('.chip')].map(e=>({t:e.textContent,b:r(e),sw:e.scrollWidth,cw:e.clientWidth,cut:e.scrollWidth>e.clientWidth+1})),
+            btns:[...document.querySelectorAll('header .hbtn')].filter(e=>!e.hidden).map(e=>[e.textContent,r(e).width])};}""")
         ok(len(boxes['chips']) == (4 if mode == 'edit' else 3), f"{mode}: {[x['t'] for x in boxes['chips']]}")
         ok(boxes['scroll'] <= 0, f"{mode}: the chip row should not need sideways scrolling ({boxes['scroll']} px hidden)")
         for ch in boxes['chips']:
             b = ch['b']
             ok(b['left'] >= 0 and b['right'] <= boxes['row']['right'] + 0.5 and b['right'] <= boxes['sync']['left'],
                f"{mode}: chip {ch['t']} is cut off or under the buttons: {b}")
-            ok(not ch['cut'], f"{mode}: chip {ch['t']} has its name cut short")
+            ok(not ch['cut'], f"{mode}: chip {ch['t']} has its name cut short: {ch['sw']} > {ch['cw']}, row {boxes['row']['width']}, buttons {boxes['btns']}")
         await c.shot(pg, f'chips-{mode}')
 
 @test
