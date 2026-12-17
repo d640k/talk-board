@@ -245,6 +245,31 @@ async def boards_create_switch_and_link(c):
     ok(await ev(pg, 'cur().name') == 'Food', 'a linked tile should open its board')
 
 @test
+async def board_chips_all_fit_on_a_phone(c):
+    # Three boards plus the sync and Edit buttons on a 390 px phone: every board chip should be fully on screen
+    # (the row wraps instead of hiding chips off the right edge), in play mode and in edit mode.
+    pg = await c.page()
+    await editing(pg)
+    for name in ('Bathroom', 'Breakfast'):
+        pg.prompt_text = name
+        await pg.click('.chip.add'); await pg.wait_for_timeout(150)
+    await ev(pg, "setSyncState('auth')")   # the widest sync label
+    for mode in ('edit', 'play'):
+        if mode == 'play': await pg.click('#editBtn'); await ev(pg, "setSyncState('auth')")
+        await pg.wait_for_timeout(100)
+        boxes = await ev(pg, """()=>{const r=e=>e.getBoundingClientRect();const row=$('#chips'),btn=$('#syncBtn');
+          return {w:innerWidth,row:r(row),scroll:row.scrollWidth-row.clientWidth,sync:r(btn),
+            chips:[...row.querySelectorAll('.chip')].map(e=>({t:e.textContent,b:r(e),cut:e.scrollWidth>e.clientWidth}))};}""")
+        ok(len(boxes['chips']) == (4 if mode == 'edit' else 3), f"{mode}: {[x['t'] for x in boxes['chips']]}")
+        ok(boxes['scroll'] <= 0, f"{mode}: the chip row should not need sideways scrolling ({boxes['scroll']} px hidden)")
+        for ch in boxes['chips']:
+            b = ch['b']
+            ok(b['left'] >= 0 and b['right'] <= boxes['row']['right'] + 0.5 and b['right'] <= boxes['sync']['left'],
+               f"{mode}: chip {ch['t']} is cut off or under the buttons: {b}")
+            ok(not ch['cut'], f"{mode}: chip {ch['t']} has its name cut short")
+        await c.shot(pg, f'chips-{mode}')
+
+@test
 async def columns_setting(c):
     pg = await c.page()
     await editing(pg); await pg.click('#boardBtn')
