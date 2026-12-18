@@ -246,9 +246,8 @@ async def boards_create_switch_and_link(c):
 
 @test
 async def board_chips_all_fit_on_a_phone(c):
-    # Three boards plus the sync and Edit buttons on a 390 px phone: every board chip should be fully on screen,
-    # with its whole name and clear of the buttons (the buttons drop to a second line when the chips need the room),
-    # in play mode and in edit mode.
+    # Three boards on a 390 px phone with the widest sync label. Edit mode lists every board, each fully on screen,
+    # with its whole name and clear of the buttons. Play mode shows only a Home button, on one line with the buttons.
     pg = await c.page()
     await editing(pg)
     for name in ('Bathroom', 'Breakfast'):
@@ -256,14 +255,14 @@ async def board_chips_all_fit_on_a_phone(c):
         await pg.click('.chip.add'); await pg.wait_for_timeout(150)
     for mode in ('edit', 'play'):
         if mode == 'play': await pg.click('#editBtn')
-        await ev(pg, "setSyncState('auth')")   # the widest sync label
+        await ev(pg, "setSyncState('auth')")
         await pg.wait_for_timeout(100)
         boxes = await ev(pg, """()=>{const r=e=>{const b=e.getBoundingClientRect();return {l:b.left,r:b.right,t:b.top,b:b.bottom};};
           return {w:document.documentElement.clientWidth,scroll:document.documentElement.scrollWidth-document.documentElement.clientWidth,
             btns:[...document.querySelectorAll('header .hbtn')].filter(e=>!e.hidden).map(e=>[e.textContent,r(e)]),
             chips:[...document.querySelectorAll('#chips .chip')].map(e=>({t:e.textContent,b:r(e),sw:e.scrollWidth,cw:e.clientWidth}))};}""")
         names = [x['t'] for x in boxes['chips']]
-        ok(names == (['Home', 'Bathroom', 'Breakfast', '+ Board'] if mode == 'edit' else ['Home', 'Bathroom', 'Breakfast']), f"{mode}: {names}")
+        ok(names == (['Home', 'Bathroom', 'Breakfast', '+ Board'] if mode == 'edit' else ['⌂ Home']), f"{mode}: {names}")
         ok(boxes['scroll'] <= 0, f"{mode}: the page should not scroll sideways ({boxes['scroll']} px)")
         for ch in boxes['chips']:
             b = ch['b']
@@ -271,7 +270,30 @@ async def board_chips_all_fit_on_a_phone(c):
             ok(ch['sw'] <= ch['cw'] + 1, f"{mode}: chip {ch['t']} has its name cut short: {ch['sw']} > {ch['cw']}")
             for name, o in boxes['btns']:
                 ok(b['r'] <= o['l'] or o['r'] <= b['l'] or b['b'] <= o['t'] or o['b'] <= b['t'], f"{mode}: chip {ch['t']} overlaps {name}")
+                if mode == 'play': ok(abs(b['t'] - o['t']) < 3, f"play: Home and {name} should share one line")
         await c.shot(pg, f'chips-{mode}')
+
+@test
+async def play_mode_opens_boards_from_tiles_and_goes_home(c):
+    # Play mode has no board list: a linked tile opens its board, and the Home button (shown only off the
+    # first board) goes back. Every board is still listed in edit mode.
+    pg = await c.page()
+    await add_tile(pg, 'eat')
+    pg.prompt_text = 'Food'
+    await pg.click('.chip.add'); await pg.wait_for_timeout(150)
+    await pg.locator('.chip', has_text='Home').click()
+    await pg.locator('#grid .tile', has_text='eat').click()
+    await pg.select_option('#tLink', label='Food'); await pg.click('#tSave'); await pg.wait_for_timeout(100)
+    await pg.click('#editBtn')
+    await ev(pg, '(()=>{speechSynthesis.speak=()=>{};})()')
+    ok(await pg.locator('#chips .chip').count() == 0, 'no board buttons on the first board in play mode')
+    await pg.locator('#grid .tile', has_text='eat').click(); await pg.wait_for_timeout(100)
+    ok(await ev(pg, 'cur().name') == 'Food', 'a linked tile should open its board')
+    ok(await ev(pg, '[...document.querySelectorAll("#chips .chip")].map(e=>e.textContent).join()') == '⌂ Home', 'only Home shows off the first board')
+    await pg.click('.chip.home'); await pg.wait_for_timeout(100)
+    ok(await ev(pg, 'cur().name') == 'Home', 'Home should go back to the first board')
+    await pg.click('#editBtn')
+    ok(await pg.locator('#chips .chip').count() == 3, 'edit mode lists every board plus + Board')
 
 @test
 async def columns_setting(c):

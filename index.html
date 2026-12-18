@@ -266,9 +266,12 @@ function render(){
   $('#editBtn').textContent=editing?'Done':'Edit';
   $('#boardBtn').hidden=!editing;
   const chips=$('#chips');chips.innerHTML='';
-  for(const bd of state.boards){const c=document.createElement('button');c.className='chip'+(bd.id===b.id?' on':'');
-    c.textContent=bd.name;c.onclick=()=>{state.current=bd.id;save();render();};chips.appendChild(c);}
-  if(editing){const c=document.createElement('button');c.className='chip add';c.textContent='+ Board';c.onclick=newBoard;chips.appendChild(c);}
+  // Edit mode lists every board so each one can be reached and managed. In play mode boards open from tiles
+  // that link to them, and the bar only shows a way back to the first board (Home) when you're elsewhere.
+  const chip=(text,cls,fn)=>{const c=document.createElement('button');c.className='chip'+cls;c.textContent=text;c.onclick=fn;chips.appendChild(c);};
+  const go=id=>()=>{state.current=id;save();render();};
+  if(editing){for(const bd of state.boards)chip(bd.name,bd.id===b.id?' on':'',go(bd.id));chip('+ Board',' add',newBoard);}
+  else if(b.id!==state.boards[0].id)chip('⌂ '+state.boards[0].name,' home',go(state.boards[0].id));
   const g=$('#grid');g.style.setProperty('--cols',b.cols);g.innerHTML='';
   for(const t of b.tiles)g.appendChild(tileEl(t));
   if(editing&&!ro(b)){const a=document.createElement('button');a.className='add-tile';a.innerHTML='<span>+</span><small>Add tile</small>';
