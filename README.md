@@ -1,4 +1,4 @@
-# Talk Board
+# B/Chat
 
 A custom AAC talking board: make your own tiles and boards, record your own voice, and share boards with family and therapists through Google Drive.
 

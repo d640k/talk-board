@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
 <meta name="theme-color" content="#1f2a44">
-<title>Talk Board</title>
+<title>B/Chat</title>
 <link rel="manifest" href="manifest.webmanifest">
 <link rel="icon" href="icon-192.png">
 <link rel="apple-touch-icon" href="apple-touch-icon.png">
@@ -657,7 +657,7 @@ function multipart(meta,blob){const bd='tb'+uid();
     blob,`\r\n--${bd}--`])};}
 async function uploadBoard(b){
   const blob=await packBoard(b),id=b.drive?.fileId;
-  const meta={name:`${b.name} (Talk Board).json`};if(!id)meta.mimeType='application/json';
+  const meta={name:`${b.name} (B/Chat).json`};if(!id)meta.mimeType='application/json';
   const url=`${UP}/files${id?'/'+id:''}`,method=id?'PATCH':'POST';
   if(blob.size<4.5e6){const m=multipart(meta,blob);
     return (await gfetch(`${url}?uploadType=multipart&fields=id,version`,{method,headers:{'Content-Type':m.type},body:m.body})).json();}
@@ -718,7 +718,7 @@ async function voiceFolder(){
   const found=await driveFind('voicefolder');
   if(found.length)return state.voiceFolder=found[0].id;
   const r=await (await gfetch(`${API}/files?fields=id`,{method:'POST',headers:{'Content-Type':'application/json'},
-    body:JSON.stringify({name:'Talk Board – my recordings (private)',mimeType:'application/vnd.google-apps.folder',appProperties:{talkboard:'voicefolder'}})})).json();
+    body:JSON.stringify({name:'B/Chat – my recordings (private)',mimeType:'application/vnd.google-apps.folder',appProperties:{talkboard:'voicefolder'}})})).json();
   return state.voiceFolder=r.id;
 }
 async function driveDelete(id){try{await gfetch(`${API}/files/${id}`,{method:'DELETE'});}catch(e){if(e.message==='auth')throw e;}}
@@ -814,7 +814,7 @@ async function shareBoard(){
   const b=cur(),email=$('#bShareEmail').value.trim(),role=$('#bShareRole').value;
   if(!/^\S+@\S+\.\S+$/.test(email)){alert('Enter an email address.');return;}
   const link=`${location.origin}${location.pathname}?add=${b.drive.fileId}`;
-  const msg=`I shared the Talk Board "${b.name}" with you. Open this link on your phone to add it: ${link}`;
+  const msg=`I shared the B/Chat board "${b.name}" with you. Open this link on your phone to add it: ${link}`;
   $('#bShareGo').disabled=true;
   try{await getToken(true);
     await gfetch(`${API}/files/${b.drive.fileId}/permissions?sendNotificationEmail=true&emailMessage=${encodeURIComponent(msg)}`,
@@ -828,7 +828,7 @@ async function addRemoteBoard(fileId){
   if(have){state.current=have.id;await save();render();return true;}
   const meta=await (await gfetch(`${API}/files/${fileId}?fields=version,capabilities(canEdit)`)).json();
   const remote=await (await gfetch(`${API}/files/${fileId}?alt=media`)).json();if(remote.board)stripVoice(remote.board);
-  if(remote.app!=='talkboard-board'||!remote.board)throw new Error('That file isn\'t a Talk Board board.');
+  if(remote.app!=='talkboard-board'||!remote.board)throw new Error('That file isn\'t a B/Chat board.');
   await unpackMedia(remote);
   const board={...remote.board,drive:{fileId,version:meta.version,readonly:!meta.capabilities?.canEdit,syncedAt:Date.now()}};
   const i=state.boards.findIndex(b=>b.id===board.id);
@@ -843,7 +843,7 @@ async function openPicker(fileId){
   const view=new google.picker.DocsView(google.picker.ViewId.DOCS).setMimeTypes('application/json').setMode(google.picker.DocsViewMode.LIST);
   if(fileId)view.setFileIds(fileId);
   new google.picker.PickerBuilder().addView(view).setOAuthToken(gToken).setDeveloperKey(GOOGLE.apiKey).setAppId(GOOGLE.appId)
-    .setTitle('Pick a shared Talk Board').setCallback(async data=>{
+    .setTitle('Pick a shared B/Chat board').setCallback(async data=>{
       if(data.action!==google.picker.Action.PICKED)return;
       try{await addRemoteBoard(data.docs[0].id);}catch(e){alert(ERRORS[e.message]||e.message);}
     }).build().setVisible(true);
@@ -863,7 +863,7 @@ $('#bExport').onclick=async()=>{
     if(id){const blob=await mediaGet(id);if(blob)media[id]=await blobToDataURL(blob);}
   const out=new Blob([JSON.stringify({app:'talkboard',version:1,state,media})],{type:'application/json'});
   const a=document.createElement('a');a.href=URL.createObjectURL(out);
-  a.download=`talk-board-backup-${new Date().toISOString().slice(0,10)}.json`;a.click();
+  a.download=`b-chat-backup-${new Date().toISOString().slice(0,10)}.json`;a.click();
   setTimeout(()=>URL.revokeObjectURL(a.href),5000);
 };
 $('#bImport').onclick=()=>$('#fileImport').click();
@@ -874,7 +874,7 @@ $('#fileImport').onchange=async e=>{const f=e.target.files[0];e.target.value='';
     for(const u of urlCache.values())URL.revokeObjectURL(u);urlCache.clear();
     for(const [id,d] of Object.entries(data.media||{}))await mediaPut(id,await (await fetch(d)).blob());
     state=data.state;normalize();await save();$('#boardDlg').close();render();
-  }catch(err){alert('That file isn\'t a Talk Board backup.');}
+  }catch(err){alert('That file isn\'t a B/Chat backup.');}
 };
 
 /* ---------- init ---------- */

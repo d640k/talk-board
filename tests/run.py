@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Talk Board test suite.
+"""B/Chat test suite.
 
 Setup (once):  pip install playwright pillow && python3 -m playwright install chromium
                cd tests && npm install          # local copies of Sortable and Cropper.js
@@ -59,7 +59,7 @@ def tone_wav(path, parts, sr=48000):
 # ---------------- fake Google Drive ----------------
 
 class FakeDrive:
-    """Enough of the Drive v3 REST API for Talk Board: create, update, read, list by appProperties, delete, share.
+    """Enough of the Drive v3 REST API for B/Chat: create, update, read, list by appProperties, delete, share.
     One instance is one person's Drive; give two phones the same instance to act as the same Google account,
     or share a file between instances with share_to()."""
     def __init__(s, name='me'):
@@ -188,7 +188,7 @@ async def tile_ids(pg): return await ev(pg, 'cur().tiles.map(t=>t.id)')
 @test
 async def loads_without_errors(c):
     pg = await c.page()
-    ok(await pg.title() == 'Talk Board', await pg.title())
+    ok(await pg.title() == 'B/Chat', await pg.title())
     ok(await pg.is_visible('#empty'), 'empty-board hint should show on a new install')
     ok(await ev(pg, '!!window.Sortable'), 'Sortable should load (from the local copy)')
     ok(not pg.errors, pg.errors)
@@ -504,7 +504,7 @@ async def drive_recording_backup_follows_me_to_a_new_phone(c):
     A = await phone(c, me); await add_tile(A, 'eat'); tid = (await tile_ids(A))[0]
     await set_voice(A, tid, 'v1'); await sync(A)
     folders = [f['meta']['name'] for f in me.files.values() if 'folder' in f['meta'].get('mimeType', '')]
-    ok(folders == ['Talk Board – my recordings (private)'], folders)
+    ok(folders == ['B/Chat – my recordings (private)'], folders)
     ok([f['body'] for f in me.voice_files()] == [b'v1'], me.voice_files())
     A2 = await phone(c, me); await sync(A2)        # same Google account, new phone
     ok(await voice_text(A2, tid) == 'v1', 'new phone should restore the recording')

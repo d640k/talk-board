@@ -1,7 +1,7 @@
 {
   "id": "/talk-board/",
-  "name": "Talk Board",
-  "short_name": "Talk Board",
+  "name": "B/Chat",
+  "short_name": "B/Chat",
   "description": "Custom AAC talking board.",
   "start_url": "./",
   "scope": "./",

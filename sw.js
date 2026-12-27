@@ -1,4 +1,4 @@
-// Talk Board offline helper: keeps a copy of the app on the phone so it opens without a signal.
+// B/Chat offline helper: keeps a copy of the app on the phone so it opens without a signal.
 // Boards, pictures and recordings already live on the phone (IndexedDB); this only covers the app itself.
 // Edits to index.html don't need a version bump: the page is fetched fresh whenever the phone is online.
 // Bump VERSION only when the lists below change.
