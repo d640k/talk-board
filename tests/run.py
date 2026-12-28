@@ -63,7 +63,7 @@ class FakeDrive:
     One instance is one person's Drive; give two phones the same instance to act as the same Google account,
     or share a file between instances with share_to()."""
     def __init__(s, name='me'):
-        s.name, s.files, s.perms = name, {}, []
+        s.name, s.files, s.perms, s.notified = name, {}, [], []
         s.n = 0
     def share_to(s, other, fid, can_edit=True):
         other.files[fid] = s.files[fid]; s.files[fid].setdefault('editors', {})[other.name] = can_edit
@@ -90,7 +90,15 @@ class FakeDrive:
             s.about_calls = getattr(s, 'about_calls', 0) + 1
             return await j({'user': {'emailAddress': s.name + '@example.com'}})
         if '/permissions' in u.path:
-            s.perms.append(json.loads(req.post_data)); return await j({'id': 'perm'})
+            f = s.files.get(fid)
+            if not f: return await j({}, 404)
+            if m == 'GET':
+                owner = {'type': 'user', 'role': 'owner', 'emailAddress': f.get('owner', s.name) + '@example.com'}
+                return await j({'permissions': [owner] + f.get('perms', [])})
+            body = json.loads(req.post_data)
+            s.perms.append(body); f.setdefault('perms', []).append(body)
+            if q.get('sendNotificationEmail') == ['true']: s.notified.append((fid, q.get('emailMessage', [''])[0]))
+            return await j({'id': 'perm'})
         if m == 'DELETE':
             s.files.pop(fid, None); return await route.fulfill(status=204, body='')
         if m == 'GET' and not fid:
@@ -761,6 +769,73 @@ async def drive_401_forgets_stored_token(c):
     await sync(A)
     ok(await ev(A, 'syncState') == 'auth', await ev(A, 'syncState'))
     ok(not await ev(A, 'localStorage.getItem("tb_token")'), 'a refused token should not come back after a reload')
+
+async def linked_set(pg):
+    """Home → Food → Snacks, each linked from a tile on the board before it."""
+    await add_tile(pg, 'food'); pg.prompt_text = 'Food'; await pg.click('.chip.add'); await add_tile(pg, 'snack')
+    pg.prompt_text = 'Snacks'; await pg.click('.chip.add'); await add_tile(pg, 'chips')
+    await pg.locator('.chip', has_text='Food').click(); await pg.locator('#grid .tile', has_text='snack').click()
+    await pg.select_option('#tLink', label='Snacks'); await pg.click('#tSave'); await pg.wait_for_timeout(100)
+    await pg.locator('.chip', has_text='Home').click(); await pg.locator('#grid .tile', has_text='food').click()
+    await pg.select_option('#tLink', label='Food'); await pg.click('#tSave'); await pg.wait_for_timeout(100)
+    await sync(pg)
+    return await ev(pg, '["Home","Food","Snacks"].map(n=>state.boards.find(b=>b.name===n).drive.fileId)')
+
+async def share_by_email(pg, email, role='writer'):
+    await editing(pg); await pg.locator('.chip', has_text='Home').click(); await pg.click('#boardBtn')
+    await pg.fill('#bShareEmail', email); await pg.select_option('#bShareRole', role); await pg.click('#bShareGo')
+    await pg.wait_for_function('/Shared with/.test(document.querySelector("#bDriveStatus").textContent)')
+    await pg.click('#bDone')
+
+@test
+async def drive_sharing_a_board_shares_its_linked_boards(c):
+    me = FakeDrive('me')
+    A = await phone(c, me); home, food, snacks = await linked_set(A)
+    await share_by_email(A, 'aide@example.com', 'reader')
+    for f in (home, food, snacks):
+        ok([(p['emailAddress'], p['role']) for p in me.files[f].get('perms', [])] == [('aide@example.com', 'reader')], (f, me.files[f].get('perms')))
+    ok([n[0] for n in me.notified] == [home], 'only one email, for the board that was shared: ' + str(me.notified))
+    ok(f'?add={home},{food},{snacks}' in me.notified[0][1] or f'?add={home},{snacks},{food}' in me.notified[0][1], me.notified[0][1])
+    ok('plus the 2 boards it links to' in me.notified[0][1], me.notified[0][1])
+
+@test
+async def drive_partner_gets_linked_boards_from_the_link(c):
+    me, partner = FakeDrive('me'), FakeDrive('partner')
+    A = await phone(c, me); home, food, snacks = await linked_set(A)
+    await share_by_email(A, 'partner@example.com')
+    link = re.search(r'\?add=[\w,]+', me.notified[0][1]).group(0)
+    me.share_to(partner, home)                    # opening the link grants the app the main board only
+    B = await phone(c, partner, path=link)
+    ok(await B.is_visible('#addBanner'), 'the share link should offer to add the boards')
+    await ev(B, '(()=>{openPicker=async ids=>{window.__picked=ids;};})()')   # stands in for Google's picker
+    await B.click('#addBanner button'); await B.wait_for_function('window.__picked')
+    ok(sorted(await ev(B, '__picked')) == sorted([food, snacks]), 'the picker should offer the linked boards it could not open')
+    for f in (food, snacks): me.share_to(partner, f)   # the partner selects them in the picker
+    for f in await ev(B, '__picked'): await ev(B, 'id=>addRemoteBoard(id)', f)
+    await ev(B, 'id=>addRemoteBoard(id)', home)
+    ok(await ev(B, 'state.boards.map(b=>b.name).sort().join()') == 'Food,Home,Snacks', await ev(B, 'state.boards.map(b=>b.name).join()'))
+    await ev(B, '(()=>{speechSynthesis.speak=()=>{};})()')
+    await B.locator('#grid .tile', has_text='food').click(); await B.wait_for_timeout(100)
+    ok(await ev(B, 'cur().name') == 'Food', 'the linked tile should open the shared linked board')
+
+@test
+async def drive_links_added_later_are_shared_too(c):
+    me, partner = FakeDrive('me'), FakeDrive('partner')
+    A = await phone(c, me); await add_tile(A, 'toys'); await sync(A)
+    await share_by_email(A, 'partner@example.com')
+    home = await ev(A, 'cur().drive.fileId'); me.share_to(partner, home)
+    B = await phone(c, partner); await ev(B, 'id=>addRemoteBoard(id)', home)
+    A.prompt_text = 'Toys'; await A.click('.chip.add'); await add_tile(A, 'car')
+    await A.locator('.chip', has_text='Home').click(); await A.locator('#grid .tile', has_text='toys').click()
+    await A.select_option('#tLink', label='Toys'); await A.click('#tSave'); await A.wait_for_timeout(100)
+    await sync(A)
+    toys = await ev(A, 'state.boards.find(b=>b.name==="Toys").drive.fileId')
+    ok([p['emailAddress'] for p in me.files[toys].get('perms', [])] == ['partner@example.com'], 'a newly linked board should be shared with the same people')
+    ok(len(me.notified) == 1, 'no extra emails for it')
+    await sync(B)
+    ok(await B.is_visible('#addBanner') and 'linked board' in await B.text_content('#addBanner'), 'partner should be offered the new linked board')
+    me.share_to(partner, toys); await sync(B)     # once their app can open it, it arrives by itself
+    ok('Toys' in await ev(B, 'state.boards.map(b=>b.name).join()') and not await B.is_visible('#addBanner'), 'the linked board should arrive and the banner go')
 
 # ---------------- offline app ----------------
 

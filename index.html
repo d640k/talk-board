@@ -99,7 +99,7 @@ dialog::backdrop{background:rgba(0,0,0,.45)}
   </div>
 </header>
 <main>
-  <div id="addBanner" class="banner" hidden>A board was shared with you. <button type="button">Add it</button></div>
+  <div id="addBanner" class="banner" hidden><span id="addBannerText">A board was shared with you.</span> <button type="button">Add it</button></div>
   <p id="roNote" class="banner" hidden>This shared board is view-only.</p>
   <div id="toast" role="status" hidden></div>
   <div id="grid"></div>
@@ -323,7 +323,7 @@ $('#bVoiceBackup').onclick=saveToDrive;
 $('#bShareGo').onclick=shareBoard;
 $('#bAddShared').onclick=()=>{$('#boardDlg').close();addShared(null);};
 $('#syncBtn').onclick=()=>syncAll(true);
-$('#addBanner button').onclick=()=>{const id=$('#addBanner').dataset.id;$('#addBanner').hidden=true;
+$('#addBanner button').onclick=()=>{const id=$('#addBanner').dataset.id.split(',');$('#addBanner').hidden=true;
   history.replaceState(null,'',location.pathname);addShared(id);};
 $('#bCols').oninput=e=>{const b=cur();b.cols=+e.target.value;b.metaAt=Date.now();markDirty(b);$('#bColsOut').textContent=e.target.value;save();render();};
 $('#bName').onchange=e=>{const v=e.target.value.trim();const b=cur();if(v){b.name=v;b.metaAt=Date.now();markDirty(b);save();render();}};
@@ -338,7 +338,7 @@ $('#bDelete').onclick=async()=>{const b=cur(),d=b.drive,theirs=d&&!d.owned;
   if(d){(state.dismissed||(state.dismissed={}))[d.fileId]=Date.now();   // don't bring it back on the next sync
     if(!theirs)(state.trash||(state.trash=[])).push(d.fileId);scheduleSync();}
   state.boards=state.boards.filter(x=>x.id!==b.id);
-  for(const x of state.boards)for(const t of x.tiles)if(t.link===b.id)t.link='';
+  for(const x of state.boards)for(const t of x.tiles)if(t.link===b.id){t.link='';t.updatedAt=Date.now();markDirty(x);}
   state.current=state.boards[0].id;await save();$('#boardDlg').close();render();};
 
 /* ---------- tile editor ---------- */
@@ -695,8 +695,9 @@ async function gfetch(url,opts={}){
 async function packBoard(b){
   const media={};
   for(const t of b.tiles)if(t.imageId){const blob=await mediaGet(t.imageId);if(blob)media[t.imageId]=await blobToDataURL(blob);}
-  const {drive,...board}=b;
-  return new Blob([JSON.stringify({app:'talkboard-board',version:1,board,media})],{type:'application/json'});
+  const {drive,...board}=b,linkFiles={};
+  for(const t of b.tiles){const x=state.boards.find(y=>y.id===t.link);if(x?.drive)linkFiles[x.id]=x.drive.fileId;}
+  return new Blob([JSON.stringify({app:'talkboard-board',version:1,board,media,linkFiles})],{type:'application/json'});
 }
 async function unpackMedia(remote){
   for(const [id,url] of Object.entries(remote.media||{}))
@@ -744,6 +745,7 @@ async function syncBoard(b){
   if(meta.version!==d.version){
     const remote=await (await gfetch(`${API}/files/${d.fileId}?alt=media`)).json();stripVoice(remote.board);
     await unpackMedia(remote);
+    d.linkFiles=remote.linkFiles||{};
     const merged=mergeBoards(b,remote.board);
     for(const k of Object.keys(b))if(k!=='drive')delete b[k];
     Object.assign(b,merged);
@@ -776,6 +778,55 @@ async function syncBoardList(){
     }
   if(added){const keep=state.boards.filter(b=>!untouched(b));
     if(keep.length&&keep.length<state.boards.length){state.boards=keep;if(!keep.some(b=>b.id===state.current))state.current=keep[0].id;}}
+}
+// Every board reachable from b through tiles that open another board (links of links too).
+function linkedBoards(b){
+  const seen=new Set([b.id]),out=[],queue=[b];
+  while(queue.length){const x=queue.shift();
+    for(const t of x.tiles){const y=state.boards.find(z=>z.id===t.link);if(y&&!seen.has(y.id)){seen.add(y.id);out.push(y);queue.push(y);}}}
+  return out;
+}
+const userPerms=async id=>((await (await gfetch(`${API}/files/${id}/permissions?fields=permissions(emailAddress,role,type)`)).json()).permissions||[])
+  .filter(p=>p.type==='user'&&p.role!=='owner'&&p.emailAddress);
+async function grant(id,email,role,notify,msg){
+  await gfetch(`${API}/files/${id}/permissions?sendNotificationEmail=${notify}${notify&&msg?'&emailMessage='+encodeURIComponent(msg):''}`,
+    {method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({role:role==='reader'?'reader':'writer',type:'user',emailAddress:email})});
+}
+// A shared board whose links changed: give its people the same access to every board it now links to.
+async function shareLinkedBoards(){
+  for(const b of state.boards){const d=b.drive;if(!d||d.readonly)continue;
+    const linked=linkedBoards(b).filter(x=>x.drive&&!x.drive.readonly);
+    const sig=linked.map(x=>x.drive.fileId).sort().join();
+    if(sig===(d.linkSig??'')){continue;}
+    try{
+      const people=linked.length?await userPerms(d.fileId):[];
+      for(const x of linked)if(people.length){
+        const have=new Set((await userPerms(x.drive.fileId)).map(p=>p.emailAddress.toLowerCase()));
+        for(const p of people)if(!have.has(p.emailAddress.toLowerCase()))await grant(x.drive.fileId,p.emailAddress,p.role,false);
+      }
+      d.linkSig=sig;
+    }catch(e){if(e.message==='auth'||e.message==='offline')throw e;}
+  }
+}
+// Linked boards someone shared with you that this phone doesn't have yet. Google only lets the app open
+// files you picked, so ones it can't open yet are offered in a banner that opens Google's picker.
+let needPick=[];
+async function fetchLinkedBoards(){
+  const tried=new Set();needPick=[];
+  for(let round=0;round<5;round++){
+    const have=new Set(state.boards.map(b=>b.drive?.fileId)),todo=new Set();
+    for(const b of state.boards)for(const id of Object.values(b.drive?.linkFiles||{}))
+      if(!have.has(id)&&!tried.has(id)&&!state.dismissed?.[id])todo.add(id);
+    if(!todo.size)break;
+    for(const id of todo){tried.add(id);
+      try{await importBoard(id);}catch(e){if(e.message==='auth'||e.message==='offline')throw e;needPick.push(id);}}
+  }
+  const bn=$('#addBanner');
+  if(needPick.length&&(bn.hidden||bn.dataset.kind==='links')){
+    bn.dataset.kind='links';bn.dataset.id=needPick.join(',');
+    $('#addBannerText').textContent=needPick.length===1?'A linked board was shared with you.':`${needPick.length} linked boards were shared with you.`;
+    bn.querySelector('button').textContent=needPick.length===1?'Add it':'Add them';bn.hidden=false;
+  }else if(!needPick.length&&bn.dataset.kind==='links')bn.hidden=true;
 }
 function scheduleSync(){clearTimeout(syncTimer);syncTimer=setTimeout(()=>syncAll(false),3000);}
 function markDirty(b){
@@ -850,6 +901,7 @@ async function syncAll(interactive){
     await syncBoardList();
     list=state.boards.filter(b=>b.drive);
     for(const b of list){try{await syncBoard(b);}catch(e){if(e.message==='auth'||e.message==='offline')throw e;b.drive.error=e.message;}}
+    await shareLinkedBoards();await fetchLinkedBoards();
     let voiceErr=false;
     try{await syncVoice();state.voiceError='';}catch(e){if(e.message==='auth'||e.message==='offline')throw e;state.voiceError=e.message;voiceErr=true;}
     await save();await gcMedia();
@@ -886,13 +938,18 @@ async function saveToDrive(){
 async function shareBoard(){
   const b=cur(),email=$('#bShareEmail').value.trim(),role=$('#bShareRole').value;
   if(!/^\S+@\S+\.\S+$/.test(email)){alert('Enter an email address.');return;}
-  const link=`${location.origin}${location.pathname}?add=${b.drive.fileId}`;
-  const msg=`I shared the B/Chat board "${b.name}" with you. Open this link on your phone to add it: ${link}`;
   $('#bShareGo').disabled=true;
   try{await getToken(true);
-    await gfetch(`${API}/files/${b.drive.fileId}/permissions?sendNotificationEmail=true&emailMessage=${encodeURIComponent(msg)}`,
-      {method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({role,type:'user',emailAddress:email})});
-    $('#bShareEmail').value='';$('#bDriveStatus').textContent=`Shared with ${email}. They'll get an email with a link.`;
+    await syncAll(false);                          // make sure every linked board is in Drive first
+    const linked=linkedBoards(b).filter(x=>x.drive&&!x.drive.readonly);
+    const ids=[b.drive.fileId,...linked.map(x=>x.drive.fileId)];
+    const link=`${location.origin}${location.pathname}?add=${ids.join(',')}`;
+    const also=linked.length?`, plus ${linked.length===1?'the board it links to':`the ${linked.length} boards it links to`}`:'';
+    const msg=`I shared the B/Chat board "${b.name}" with you${also}. Open this link on your phone to add ${linked.length?'them':'it'}: ${link}`;
+    for(const x of linked)await grant(x.drive.fileId,email,role,false);
+    await grant(b.drive.fileId,email,role,true,msg);
+    b.drive.linkSig=ids.slice(1).sort().join();
+    $('#bShareEmail').value='';$('#bDriveStatus').textContent=`Shared with ${email}${linked.length?` along with ${linked.length} linked board${linked.length===1?'':'s'}`:''}. They'll get an email with a link.`;
   }catch(e){$('#bDriveStatus').textContent='Could not share: '+(ERRORS[e.message]||e.message);}
   $('#bShareGo').disabled=false;
 }
@@ -909,29 +966,37 @@ async function importBoard(fileId){
   const remote=await (await gfetch(`${API}/files/${fileId}?alt=media`)).json();if(remote.board)stripVoice(remote.board);
   if(remote.app!=='talkboard-board'||!remote.board)throw new Error('That file isn\'t a B/Chat board.');
   await unpackMedia(remote);
-  const board={...remote.board,drive:{fileId,version:meta.version,readonly:!meta.capabilities?.canEdit,owned:!!meta.ownedByMe,syncedAt:Date.now()}};
+  const board={...remote.board,drive:{fileId,version:meta.version,readonly:!meta.capabilities?.canEdit,owned:!!meta.ownedByMe,
+    linkFiles:remote.linkFiles||{},syncedAt:Date.now()}};
   const i=state.boards.findIndex(b=>b.id===board.id);
   if(i>=0)state.boards[i]=board;else state.boards.push(board);
   await save();return board;
 }
 let gapiReady=null;
-async function openPicker(fileId){
+async function openPicker(ids){
   await getToken(true);
   if(!gapiReady)gapiReady=loadScript('https://apis.google.com/js/api.js').then(()=>new Promise(r=>gapi.load('picker',r))).catch(e=>{gapiReady=null;throw e;});
   await gapiReady;
   const view=new google.picker.DocsView(google.picker.ViewId.DOCS).setMimeTypes('application/json').setMode(google.picker.DocsViewMode.LIST);
-  if(fileId)view.setFileIds(fileId);
+  if(ids?.length)view.setFileIds(ids.join(','));
   new google.picker.PickerBuilder().addView(view).setOAuthToken(gToken).setDeveloperKey(GOOGLE.apiKey).setAppId(GOOGLE.appId)
-    .setTitle('Pick a shared B/Chat board').setCallback(async data=>{
+    .enableFeature(google.picker.Feature.MULTISELECT_ENABLED)
+    .setTitle(ids?.length>1?'Select all the shared B/Chat boards':'Pick a shared B/Chat board').setCallback(async data=>{
       if(data.action!==google.picker.Action.PICKED)return;
-      try{await addRemoteBoard(data.docs[0].id);}catch(e){alert(ERRORS[e.message]||e.message);}
+      try{for(const doc of [...data.docs].reverse())await addRemoteBoard(doc.id);syncAll(false);}
+      catch(e){alert(ERRORS[e.message]||e.message);}
     }).build().setVisible(true);
 }
-async function addShared(fileId){
+async function addShared(ids){
+  ids=[].concat(ids||[]).filter(Boolean);
   try{await getToken(true);}catch(e){return;}
-  if(fileId){try{await addRemoteBoard(fileId);return;}catch(e){if(e.message!=='gone'&&e.message!=='denied'){alert(e.message);return;}}}
-  // The app can only open files someone picked, so ask them to tap it once in Google's picker.
-  try{await openPicker(fileId);}catch(e){alert('Could not open the Google Drive picker.');}
+  const left=[];
+  // Last first, so the board the link was for (the first one) is the one left showing.
+  for(const id of [...ids].reverse()){try{await addRemoteBoard(id);}catch(e){
+    if(e.message!=='gone'&&e.message!=='denied'){alert(ERRORS[e.message]||e.message);return;}left.unshift(id);}}
+  if(ids.length&&!left.length){syncAll(false);return;}
+  // The app can only open files someone picked, so ask them to tap them once in Google's picker.
+  try{await openPicker(left.length?left:null);}catch(e){alert('Could not open the Google Drive picker.');}
 }
 
 /* ---------- backup ---------- */
