@@ -70,7 +70,7 @@ class FakeDrive:
     def can_edit(s, f): return f.get('editors', {}).get(s.name, True)
     def new_id(s, prefix): s.n += 1; return f'{prefix}{s.name}{s.n}'
     def voice_files(s): return [f for f in s.files.values() if f['meta'].get('appProperties', {}).get('talkboard') == 'voice']
-    def board_files(s): return [f for f in s.files.values() if f['meta'].get('mimeType') == 'application/json']
+    def board_files(s): return [f for f in s.files.values() if f['meta'].get('mimeType') == 'application/json' and not f.get('trashed')]
 
     @staticmethod
     def multipart(req):
@@ -102,16 +102,24 @@ class FakeDrive:
             f = s.files.get(fid)
             if not f: return await j({}, 404)
             if q.get('alt') == ['media']: return await route.fulfill(status=200, body=f['body'])
-            return await j({'version': str(f['version']), 'trashed': f.get('trashed', False), 'capabilities': {'canEdit': s.can_edit(f)}})
+            return await j({'version': str(f['version']), 'trashed': f.get('trashed', False), 'ownedByMe': f.get('owner') == s.name,
+                            'appProperties': f['meta'].get('appProperties', {}), 'capabilities': {'canEdit': s.can_edit(f)}})
         if '/upload/' in u.path:
             meta, data = s.multipart(req)
             if m == 'POST':
-                fid = s.new_id('f'); s.files[fid] = {'meta': meta, 'body': data, 'version': 1}
+                fid = s.new_id('f'); s.files[fid] = {'meta': meta, 'body': data, 'version': 1, 'owner': s.name}
             else:
                 f = s.files[fid]; f['meta'] = {**f['meta'], **meta}; f['body'] = data; f['version'] += 1
             return await j({'id': fid, 'version': str(s.files[fid]['version'])})
         if m == 'POST':  # metadata-only create (the recordings folder)
-            fid = s.new_id('d'); s.files[fid] = {'meta': json.loads(req.post_data), 'body': b'', 'version': 1}
+            fid = s.new_id('d'); s.files[fid] = {'meta': json.loads(req.post_data), 'body': b'', 'version': 1, 'owner': s.name}
+            return await j({'id': fid})
+        if m == 'PATCH':  # metadata-only update: tagging an older board, or moving it to the trash
+            f = s.files.get(fid)
+            if not f: return await j({}, 404)
+            body = json.loads(req.post_data)
+            if 'trashed' in body: f['trashed'] = body['trashed']
+            if 'appProperties' in body: f['meta']['appProperties'] = {**f['meta'].get('appProperties', {}), **body['appProperties']}
             return await j({'id': fid})
         return await j({'error': 'unhandled ' + m + ' ' + u.path}, 500)
 
@@ -447,6 +455,55 @@ async def tap_picture_to_edit(c):
     ok(await ev(pg, 'document.querySelector("#cropDlg").open'), 'tapping the picture should open the editor')
     await c.shot(pg, 'tap-to-edit')
 
+@test
+async def move_and_copy_tiles_between_boards(c):
+    pg = await c.page()
+    await add_tile(pg, 'eat'); await add_tile(pg, 'drink'); await add_tile(pg, 'park')
+    eat, drink, park = await tile_ids(pg)
+    await set_voice(pg, eat, 'eat-voice'); await set_voice(pg, park, 'park-voice')
+    pg.prompt_text = 'Food'; await pg.click('.chip.add')
+    await pg.locator('.chip', has_text='Home').click(); await editing(pg)
+    # move "eat": same tile, so the recording comes too
+    await pg.locator('#grid .tile', has_text='eat').click()
+    ok(await pg.is_visible('#tMoveField'), 'move/copy should show for an existing tile')
+    await pg.select_option('#tMoveTo', label='Food'); await pg.click('#tMove'); await pg.wait_for_timeout(150)
+    ok(await labels(pg) == 'drink,park', 'moved tile should leave this board: ' + await labels(pg))
+    ok(await pg.is_visible('#toast') and 'Moved' in await pg.text_content('#toast'), 'should confirm the move')
+    # copy "park", with an edit made in the editor first
+    await pg.locator('#grid .tile', has_text='park').click(); await pg.fill('#tLabel', 'playground')
+    await pg.select_option('#tMoveTo', label='Food'); await pg.click('#tCopy'); await pg.wait_for_timeout(150)
+    ok(await labels(pg) == 'drink,playground', 'copy keeps the original (with the edit): ' + await labels(pg))
+    await pg.locator('.chip', has_text='Food').click()
+    ok(await labels(pg) == 'eat,playground', await labels(pg))
+    food = await ev(pg, 'cur().tiles.map(t=>t.id)')
+    ok(food[0] == eat and await voice_text(pg, eat) == 'eat-voice', 'moved tile keeps its id and recording')
+    ok(food[1] != park and await voice_text(pg, food[1]) == 'park-voice', 'copy gets a new id and a copy of my recording')
+    await pg.reload(); await pg.wait_for_function('typeof state!=="undefined"&&state')
+    ok(await ev(pg, 'state.boards.find(b=>b.name==="Food").tiles.map(t=>t.label).join()') == 'eat,playground', 'should persist')
+
+@test
+async def moved_tile_syncs_to_other_phones(c):
+    me, partner = FakeDrive('me'), FakeDrive('partner')
+    A = await phone(c, me); await add_tile(A, 'eat'); await add_tile(A, 'drink')
+    A.prompt_text = 'Food'; await A.click('.chip.add'); await sync(A)
+    home, food = await ev(A, 'state.boards.map(b=>b.drive.fileId)')
+    for f in (home, food): me.share_to(partner, f)
+    B = await phone(c, partner)
+    for f in (home, food): await ev(B, 'id=>addRemoteBoard(id)', f)
+    await A.locator('.chip', has_text='Home').click(); await editing(A)
+    await A.locator('#grid .tile', has_text='eat').click(); await A.select_option('#tMoveTo', label='Food'); await A.click('#tMove')
+    await A.wait_for_timeout(150); await sync(A); await sync(B)
+    got = await ev(B, 'state.boards.map(b=>b.name+":"+b.tiles.map(t=>t.label).join("|")).sort().join(" ")')
+    ok(got == 'Food:eat Home:drink', got)
+
+@test
+async def move_hidden_without_other_boards(c):
+    pg = await c.page()
+    await add_tile(pg, 'eat'); await pg.locator('#grid .tile', has_text='eat').click()
+    ok(not await pg.is_visible('#tMoveField'), 'nothing to move to: hide the row')
+    await pg.click('#tCancel'); await pg.click('.add-tile')
+    ok(not await pg.is_visible('#tMoveField'), 'a new tile has nothing to move yet')
+
 # ---------------- backup file ----------------
 
 @test
@@ -551,14 +608,64 @@ async def drive_recording_backup_follows_me_to_a_new_phone(c):
     ok(me.voice_files() == [] and await voice_text(A, tid) is None, 'removal should follow too')
 
 @test
-async def drive_removing_board_keeps_recordings(c):
-    me = FakeDrive('me')
+async def drive_deleting_my_board_removes_it_everywhere(c):
+    me, partner = FakeDrive('me'), FakeDrive('partner')
     A = await phone(c, me); await add_tile(A, 'eat'); tid = (await tile_ids(A))[0]
-    await set_voice(A, tid, 'keep-me'); await save_board_to_drive(A); await sync(A)
-    pg_prompt = A.prompt_text; A.prompt_text = 'Other'; await A.click('.chip.add'); A.prompt_text = pg_prompt
-    await A.locator('.chip', has_text='Home').click()
-    await editing(A); await A.click('#boardBtn'); await A.click('#bDelete'); await A.wait_for_timeout(200)
-    ok(await voice_text(A, tid) == 'keep-me' and len(me.voice_files()) == 1, 'removing a Drive board must keep its recordings')
+    await set_voice(A, tid, 'mine'); fid = await save_board_to_drive(A); await sync(A)
+    me.share_to(partner, fid)
+    B = await phone(c, partner); await ev(B, 'id=>addRemoteBoard(id)', fid)
+    A.prompt_text = 'Other'; await A.click('.chip.add'); await A.locator('.chip', has_text='Home').click()
+    await editing(A); await A.click('#boardBtn')
+    ok(await A.text_content('#bDelete') == 'Delete this board', await A.text_content('#bDelete'))
+    await A.click('#bDelete'); await A.wait_for_timeout(200); await sync(A)
+    ok(me.files[fid].get('trashed'), 'my deleted board should go to Drive\'s trash')
+    ok(await voice_text(A, tid) is None and me.voice_files() == [], 'a real delete removes my recordings too')
+    await sync(A)
+    ok('Home' not in await ev(A, 'state.boards.map(b=>b.name).join()'), 'a deleted board must not come back on the next sync')
+    await sync(B)
+    ok(await ev(B, 'state.boards.find(b=>b.name==="Home")?.drive.error') == 'gone', 'people I shared it with should see it is gone')
+
+@test
+async def drive_removing_a_shared_board_keeps_recordings(c):
+    me, partner = FakeDrive('me'), FakeDrive('partner')
+    A = await phone(c, me); await add_tile(A, 'eat'); tid = (await tile_ids(A))[0]
+    fid = await save_board_to_drive(A); me.share_to(partner, fid)
+    B = await phone(c, partner); await ev(B, 'id=>addRemoteBoard(id)', fid)
+    await set_voice(B, tid, 'partner-voice'); await sync(B)
+    B.prompt_text = 'Mine'; await editing(B); await B.click('.chip.add')
+    await B.locator('.chip', has_text='Home').click(); await B.click('#boardBtn')
+    ok(await B.text_content('#bDelete') == 'Remove this board from this phone', await B.text_content('#bDelete'))
+    await B.click('#bDelete'); await B.wait_for_timeout(200); await sync(B); await sync(B)
+    ok(not me.files[fid].get('trashed'), 'removing a board someone shared must not delete their file')
+    ok(fid not in await ev(B, 'state.boards.map(b=>b.drive?.fileId).join()'), 'a removed shared board must not come back by itself')
+    ok(await voice_text(B, tid) == 'partner-voice', 'removing a shared board keeps my recordings')
+    await ev(B, 'id=>addRemoteBoard(id)', fid)
+    ok(await ev(B, 'cur().name') == 'Home', 'adding it back on purpose should work')
+
+@test
+async def drive_every_board_syncs_automatically(c):
+    me = FakeDrive('me')
+    A = await phone(c, me)
+    await add_tile(A, 'eat'); await sync(A)
+    ok(len(me.board_files()) == 1, 'the first board should upload without a Save button')
+    A.prompt_text = 'Food'; await A.click('.chip.add'); await add_tile(A, 'apple'); await sync(A)
+    ok(len(me.board_files()) == 2, 'a new board should upload by itself')
+    ok(all(f['meta'].get('appProperties', {}).get('talkboard') == 'board' for f in me.board_files()), 'board files should be tagged')
+    A2 = await phone(c, me); await sync(A2)        # same account, a new phone
+    names = await ev(A2, 'state.boards.map(b=>b.name).sort().join()')
+    ok(names == 'Food,Home', 'my boards should appear on my other phone, without its empty starter board: ' + names)
+    await editing(A2); await A2.locator('.chip', has_text='Food').click(); await add_tile(A2, 'pear'); await sync(A2); await sync(A)
+    await editing(A); await A.locator('.chip', has_text='Food').click()
+    ok(await labels(A) == 'apple,pear', await labels(A))
+    ok(len(me.board_files()) == 2, 'no duplicate files')
+
+@test
+async def drive_older_board_files_get_tagged(c):
+    me = FakeDrive('me')
+    A = await phone(c, me); await add_tile(A, 'eat'); fid = await save_board_to_drive(A)
+    me.files[fid]['meta'].pop('appProperties')    # as saved before tagging existed
+    await sync(A)
+    ok(me.files[fid]['meta'].get('appProperties', {}).get('talkboard') == 'board', 'an untagged board should be tagged on sync')
 
 @test
 async def drive_offline_and_expired_sign_in(c):
