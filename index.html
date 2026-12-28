@@ -381,8 +381,10 @@ $('#tLabel').oninput=e=>{draft.label=e.target.value;$('#tPrevLabel').textContent
 $('#tLink').onchange=e=>draft.link=e.target.value;
 $('#tPhoto').onclick=()=>$('#fileImg').click();
 $('#tCam').onclick=()=>$('#fileCam').click();   // capture= opens the phone's camera directly
-$('#fileImg').onchange=$('#fileCam').onchange=async e=>{const f=e.target.files[0];e.target.value='';if(!f)return;
-  try{draft.img={kind:'blob',value:await shrink(f)};draft.imgSrc=f;draft.crop=null;refreshPreview();}catch(err){alert('Could not read that image.');}};
+$('#fileImg').onchange=$('#fileCam').onchange=async e=>{const f=e.target.files[0],fromCam=e.target.id==='fileCam';e.target.value='';if(!f)return;
+  try{draft.img={kind:'blob',value:await shrink(f)};draft.imgSrc=f;draft.crop=null;await refreshPreview();}catch(err){alert('Could not read that image.');return;}
+  // A fresh camera shot almost always needs cropping, so go straight to the editor.
+  if(fromCam)openCrop();};
 // Tapping the picture in the preview opens the picture editor.
 $('#tPrev').onclick=()=>{if($('#tPrev').classList.contains('editable'))openCrop();};
 $('#tImgRemove').onclick=()=>{draft.img={kind:null};draft.imgSrc=null;refreshPreview();};

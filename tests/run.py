@@ -419,9 +419,20 @@ async def take_photo_opens_camera(c):
     chooser = await fc.value
     ok(await chooser.element.get_attribute('id') == 'fileCam', 'Take photo should open the camera input')
     await chooser.set_files(files=[{'name': 'snap.png', 'mimeType': 'image/png', 'buffer': png(800, 600)}])
-    await pg.wait_for_function('draft.img.kind==="blob"')
+    await pg.wait_for_selector('.cropper-container')
+    ok(await ev(pg, 'document.querySelector("#cropDlg").open'), 'a camera photo should open the picture editor straight away')
+    await pg.click('#cropSquare'); await pg.click('#cropApply'); await pg.wait_for_timeout(300)
+    ok(await ev(pg, 'async()=>{const b=await createImageBitmap(draft.img.value);return b.width===b.height}'), 'the crop should apply')
     await pg.click('#tSave'); await pg.wait_for_timeout(150)
     ok(await ev(pg, '!!cur().tiles[0].imageId'), 'a camera photo should be saved on the tile')
+
+@test
+async def gallery_photo_does_not_open_editor(c):
+    pg = await c.page()
+    await editing(pg); await pg.click('.add-tile')
+    await pg.set_input_files('#fileImg', files=[{'name': 'p.png', 'mimeType': 'image/png', 'buffer': png(600, 400)}])
+    await pg.wait_for_selector('#tPrev.editable'); await pg.wait_for_timeout(300)
+    ok(not await ev(pg, 'document.querySelector("#cropDlg").open'), 'a gallery pick should not open the editor by itself')
 
 @test
 async def tap_picture_to_edit(c):
