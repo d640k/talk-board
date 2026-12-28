@@ -410,6 +410,32 @@ async def picture_editor_crop_rotate_square(c):
     await pg.click('#cropCancel'); await pg.click('#tSave'); await pg.wait_for_timeout(150)
     ok(await ev(pg, '!!cur().tiles[0].imageId'), 'edited picture should be saved')
 
+@test
+async def take_photo_opens_camera(c):
+    pg = await c.page()
+    await editing(pg); await pg.click('.add-tile'); await pg.fill('#tLabel', 'dog')
+    ok(await pg.get_attribute('#fileCam', 'capture') == 'environment', 'camera input should ask for the back camera')
+    async with pg.expect_file_chooser() as fc: await pg.click('#tCam')
+    chooser = await fc.value
+    ok(await chooser.element.get_attribute('id') == 'fileCam', 'Take photo should open the camera input')
+    await chooser.set_files(files=[{'name': 'snap.png', 'mimeType': 'image/png', 'buffer': png(800, 600)}])
+    await pg.wait_for_function('draft.img.kind==="blob"')
+    await pg.click('#tSave'); await pg.wait_for_timeout(150)
+    ok(await ev(pg, '!!cur().tiles[0].imageId'), 'a camera photo should be saved on the tile')
+
+@test
+async def tap_picture_to_edit(c):
+    pg = await c.page()
+    await editing(pg); await pg.click('.add-tile'); await pg.fill('#tLabel', 'park')
+    ok('editable' not in (await pg.get_attribute('#tPrev', 'class')), 'no picture: preview should not be editable')
+    await pg.click('#tPrev'); await pg.wait_for_timeout(200)
+    ok(not await ev(pg, 'document.querySelector("#cropDlg").open'), 'tapping an empty preview should do nothing')
+    await pg.set_input_files('#fileImg', files=[{'name': 'photo.png', 'mimeType': 'image/png', 'buffer': png(600, 400)}])
+    await pg.wait_for_selector('#tPrev.editable')
+    await pg.click('#tPrev'); await pg.wait_for_selector('.cropper-container')
+    ok(await ev(pg, 'document.querySelector("#cropDlg").open'), 'tapping the picture should open the editor')
+    await c.shot(pg, 'tap-to-edit')
+
 # ---------------- backup file ----------------
 
 @test

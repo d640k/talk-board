@@ -54,6 +54,8 @@ dialog::backdrop{background:rgba(0,0,0,.45)}
 .dlg button.rec.on{background:var(--danger);border-color:var(--danger);color:#fff}
 .hint{margin:0;font-weight:400;font-size:13px;color:var(--muted)}
 .preview{width:120px;align-self:center;aspect-ratio:1/1;cursor:default}
+.preview.editable{cursor:pointer}
+.preview.editable::after{content:"✎";position:absolute;right:4px;bottom:4px;width:26px;height:26px;border-radius:50%;background:rgba(0,0,0,.6);color:#fff;font-size:15px;line-height:26px;text-align:center}
 .swatches{display:flex;gap:8px;flex-wrap:wrap}
 .swatches button{width:34px;height:34px;padding:0;border-radius:50%;border:2px solid rgba(0,0,0,.15)}
 .swatches .custom{position:relative;width:34px;height:34px;border-radius:50%;border:2px solid rgba(0,0,0,.15);
@@ -106,7 +108,8 @@ dialog::backdrop{background:rgba(0,0,0,.45)}
   <label class="field">Label<input id="tLabel" maxlength="40" autocomplete="off" placeholder="e.g. snack"></label>
   <div class="field">Picture
     <div class="row">
-      <button type="button" id="tPhoto">Photo</button>
+      <button type="button" id="tCam">📷 Take photo</button>
+      <button type="button" id="tPhoto">🖼 Gallery</button>
       <button type="button" id="tSymBtn">Find symbol</button>
       <button type="button" id="tImgEdit">✎ Edit</button>
       <button type="button" id="tImgRemove" class="ghost">Remove</button>
@@ -184,6 +187,7 @@ dialog::backdrop{background:rgba(0,0,0,.45)}
 </div></dialog>
 
 <input type="file" id="fileImg" accept="image/*" hidden>
+<input type="file" id="fileCam" accept="image/*" capture="environment" hidden>
 <input type="file" id="fileAud" accept="audio/*" hidden>
 <input type="file" id="fileImport" accept=".json,application/json" hidden>
 
@@ -355,6 +359,7 @@ async function refreshPreview(){
   else if(draft.img.kind==='url')src=draft.img.value;
   p.classList.toggle('noimg',!src);if(src)img.src=src;else img.removeAttribute('src');
   $('#tImgRemove').hidden=!src;$('#tImgEdit').hidden=!(draft.img.kind==='blob'||draft.img.kind==='id');
+  p.classList.toggle('editable',!$('#tImgEdit').hidden);
   const a=draft.aud.kind;
   $('#tAudStatus').textContent=a==='blob'?'New sound ready — tap Play to check it.':a==='id'?'Has a recording.':'No recording yet. It will use the phone\'s voice until you record one.';
   $('#tAudRemove').hidden=!a;$('#tTrim').hidden=!a;
@@ -375,8 +380,11 @@ function openEditor(id){
 $('#tLabel').oninput=e=>{draft.label=e.target.value;$('#tPrevLabel').textContent=draft.label;};
 $('#tLink').onchange=e=>draft.link=e.target.value;
 $('#tPhoto').onclick=()=>$('#fileImg').click();
-$('#fileImg').onchange=async e=>{const f=e.target.files[0];e.target.value='';if(!f)return;
+$('#tCam').onclick=()=>$('#fileCam').click();   // capture= opens the phone's camera directly
+$('#fileImg').onchange=$('#fileCam').onchange=async e=>{const f=e.target.files[0];e.target.value='';if(!f)return;
   try{draft.img={kind:'blob',value:await shrink(f)};draft.imgSrc=f;draft.crop=null;refreshPreview();}catch(err){alert('Could not read that image.');}};
+// Tapping the picture in the preview opens the picture editor.
+$('#tPrev').onclick=()=>{if($('#tPrev').classList.contains('editable'))openCrop();};
 $('#tImgRemove').onclick=()=>{draft.img={kind:null};draft.imgSrc=null;refreshPreview();};
 /* picture editor */
 let cropper=null,cropURL=null,cropType='image/jpeg',cropperReady=null;
