@@ -146,7 +146,7 @@ SYMBOLS = [{'_id': 1000 + i} for i in range(30)]
 class Ctx:
     def __init__(s, pw, browser, url): s.pw, s.browser, s.url = pw, browser, url
 
-    async def page(s, dev=PHONE, drive=None, signed_in=False, storage=None, sw='block', browser=None, path='', gis=False, expired=False):
+    async def page(s, dev=PHONE, drive=None, signed_in=False, storage=None, sw='block', browser=None, path='', gis=False, expired=False, local=None):
         c = await (browser or s.browser).new_context(**dev, service_workers=sw, accept_downloads=True)
         await s.routes(c, drive, gis)
         pg = await c.new_page()
@@ -161,6 +161,8 @@ class Ctx:
             init += """indexedDB.open('talkboard',1).onupgradeneeded=e=>{const d=e.target.result;d.createObjectStore('kv');
               d.createObjectStore('media').put(new Blob(['old-voice'],{type:'audio/wav'}),'oldaud');d.objectStoreNames.contains('kv')&&
               e.target.transaction.objectStore('kv').put(%s,'state');};""" % json.dumps(storage)
+        if local:  # other localStorage on the same website, e.g. the First/Then app's boards
+            init += ''.join('localStorage.setItem(%s,%s);' % (json.dumps(k), json.dumps(v)) for k, v in local.items())
         if init: await c.add_init_script(init)
         await pg.goto(s.url + path)
         await pg.wait_for_function('typeof state!=="undefined"&&state&&document.querySelector("#grid")')
@@ -278,7 +280,7 @@ async def board_chips_all_fit_on_a_phone(c):
             btns:[...document.querySelectorAll('header .hbtn')].filter(e=>!e.hidden).map(e=>[e.textContent,r(e)]),
             chips:[...document.querySelectorAll('#chips .chip')].map(e=>({t:e.textContent,b:r(e),sw:e.scrollWidth,cw:e.clientWidth}))};}""")
         names = [x['t'] for x in boxes['chips']]
-        ok(names == (['Home', 'Bathroom', 'Breakfast', '+ Board'] if mode == 'edit' else ['⌂ Home']), f"{mode}: {names}")
+        ok(names == (['Home', 'Bathroom', 'Breakfast', '+ Board', '+ First / Then'] if mode == 'edit' else ['⌂ Home']), f"{mode}: {names}")
         ok(boxes['scroll'] <= 0, f"{mode}: the page should not scroll sideways ({boxes['scroll']} px)")
         for ch in boxes['chips']:
             b = ch['b']
@@ -309,7 +311,7 @@ async def play_mode_opens_boards_from_tiles_and_goes_home(c):
     await pg.click('.chip.home'); await pg.wait_for_timeout(100)
     ok(await ev(pg, 'cur().name') == 'Home', 'Home should go back to the first board')
     await pg.click('#editBtn')
-    ok(await pg.locator('#chips .chip').count() == 3, 'edit mode lists every board plus + Board')
+    ok(await pg.locator('#chips .chip').count() == 4, 'edit mode lists every board plus + Board and + First / Then')
 
 @test
 async def columns_setting(c):
@@ -511,6 +513,95 @@ async def move_hidden_without_other_boards(c):
     ok(not await pg.is_visible('#tMoveField'), 'nothing to move to: hide the row')
     await pg.click('#tCancel'); await pg.click('.add-tile')
     ok(not await pg.is_visible('#tMoveField'), 'a new tile has nothing to move yet')
+
+# ---------------- First / Then boards ----------------
+
+def data_url(rgb): return 'data:image/png;base64,' + __import__('base64').b64encode(png(32, 32, rgb)).decode()
+OLD_FT = [{'id': 'ft1', 'name': 'Bedtime', 'first': {'label': 'bath', 'image': data_url((255, 0, 0))}, 'then': {'label': 'story', 'image': None}},
+          {'id': 'ft2', 'name': 'Park', 'first': {'label': 'shoes', 'image': None}, 'then': {'label': 'park', 'image': data_url((0, 0, 255))}}]
+
+async def make_ft(pg, name='Morning'):
+    await editing(pg); pg.prompt_text = name; await pg.click('.chip.ftadd'); await pg.wait_for_timeout(100)
+
+@test
+async def first_then_board_create_edit_and_use(c):
+    pg = await c.page()
+    await make_ft(pg)
+    r = await ev(pg, '({kind:cur().kind,labels:cur().tiles.map(t=>t.label),add:!!document.querySelector(".add-tile")})')
+    ok(r == {'kind': 'ft', 'labels': ['First', 'Then'], 'add': False}, r)
+    await pg.locator('#grid .tile').first.click()
+    ok(not await pg.is_visible('#tDelete') and not await pg.is_visible('#tMove'), 'the two halves cannot be deleted or moved away')
+    await pg.fill('#tLabel', 'shoes'); await pg.click('#tSave'); await pg.wait_for_timeout(100)
+    await pg.click('#boardBtn'); ok(not await pg.is_visible('#bColsField'), 'no columns setting'); await pg.click('#bDone')
+    await pg.click('#editBtn')
+    ok(await ev(pg, '[...document.querySelectorAll("#grid .eyebrow")].map(e=>e.textContent).join()') == 'FIRST,THEN', 'should show FIRST and THEN')
+    ok(await ev(pg, 'getComputedStyle(document.querySelector("#grid")).flexDirection') == 'column', 'stacked on a phone held upright')
+    box = await pg.locator('#grid .tile').first.bounding_box()
+    ok(box['height'] > 250, 'halves should be big: ' + str(box))
+    await ev(pg, '(()=>{window.said=[];speechSynthesis.speak=u=>said.push(u.text);})()')
+    await pg.locator('#grid .tile').first.click()
+    ok(await ev(pg, 'said') == ['shoes'], await ev(pg, 'said'))
+    await c.shot(pg, 'first-then')
+    await pg.set_viewport_size({'width': 780, 'height': 390}); await pg.wait_for_timeout(100)
+    ok(await ev(pg, 'getComputedStyle(document.querySelector("#grid")).flexDirection') == 'row', 'side by side when turned sideways')
+    ok(not pg.errors, pg.errors)
+
+@test
+async def first_then_boards_are_not_move_targets(c):
+    pg = await c.page()
+    await add_tile(pg, 'eat'); await make_ft(pg)
+    await pg.locator('.chip', has_text='Home').click(); await pg.locator('#grid .tile', has_text='eat').click()
+    ok(not await pg.is_visible('#tMoveField'), 'a First / Then board has no room for more tiles')
+
+@test
+async def first_then_copy_a_half_to_a_normal_board(c):
+    pg = await c.page()
+    await make_ft(pg); await pg.locator('#grid .tile').first.click()
+    ok(await pg.is_visible('#tCopy'), 'copying a half to a normal board is fine')
+    await pg.select_option('#tMoveTo', label='Home'); await pg.click('#tCopy'); await pg.wait_for_timeout(150)
+    ok(await ev(pg, 'state.boards[0].tiles.map(t=>t.label).join()') == 'First', await ev(pg, 'state.boards[0].tiles.length'))
+    ok(len(await tile_ids(pg)) == 2, 'the First / Then board keeps both halves')
+
+@test
+async def first_then_app_boards_brought_in(c):
+    pg = await c.page(local={'firstThenBoards.v1': json.dumps(OLD_FT)})
+    ok(await pg.is_visible('#ftBanner') and '2 boards' in await pg.text_content('#ftBannerText'), await pg.text_content('#ftBannerText'))
+    await pg.click('#ftImport'); await pg.wait_for_timeout(200)
+    r = await ev(pg, 'state.boards.filter(b=>b.kind==="ft").map(b=>b.name+":"+b.tiles.map(t=>t.label+(t.imageId?"*":"")).join("|"))')
+    ok(r == ['Bedtime:bath*|story', 'Park:shoes|park*'], r)
+    ok(await ev(pg, 'async()=>(await mediaGet(state.boards[1].tiles[0].imageId)).size>0'), 'photos should come along')
+    ok(not await pg.is_visible('#ftBanner'), 'banner should go once brought in')
+    ok(await ev(pg, 'localStorage.getItem("firstThenBoards.v1")') is not None, 'the First/Then app keeps its own boards')
+    await pg.reload(); await pg.wait_for_function('typeof state!=="undefined"&&state')
+    ok(not await pg.is_visible('#ftBanner') and await ev(pg, 'state.boards.length') == 3, 'no banner or duplicates after a reload')
+
+@test
+async def first_then_banner_can_be_dismissed(c):
+    pg = await c.page(local={'firstThenBoards.v1': json.dumps(OLD_FT)})
+    await pg.click('#ftSkip'); await pg.wait_for_timeout(200); await pg.reload(); await pg.wait_for_function('typeof state!=="undefined"&&state')
+    ok(not await pg.is_visible('#ftBanner') and await ev(pg, 'state.boards.length') == 1, 'dismissed should stay dismissed')
+
+@test
+async def first_then_backup_file_adds_boards(c):
+    pg = await c.page()
+    await add_tile(pg, 'eat')
+    path = os.path.join(OUT, 'first-then-backup.json'); os.makedirs(OUT, exist_ok=True)
+    json.dump({'app': 'first-then', 'version': 1, 'boards': OLD_FT}, open(path, 'w'))
+    await editing(pg); await pg.click('#boardBtn'); await pg.set_input_files('#fileImport', path); await pg.wait_for_timeout(300)
+    ok(await ev(pg, 'state.boards.map(b=>b.name).join()') == 'Home,Bedtime,Park', 'should add, not replace: ' + await ev(pg, 'state.boards.map(b=>b.name).join()'))
+    ok(await ev(pg, 'state.boards[0].tiles[0].label') == 'eat', 'existing boards untouched')
+
+@test
+async def first_then_board_syncs_as_first_then(c):
+    me = FakeDrive('me')
+    A = await phone(c, me); await add_tile(A, 'eat'); await make_ft(A, 'Bath'); await sync(A)
+    A2 = await phone(c, me); await sync(A2)
+    ok(await ev(A2, 'state.boards.find(b=>b.name==="Bath")?.kind') == 'ft', 'kind should travel through Drive')
+    await editing(A2); await A2.locator('.chip', has_text='Bath').click()
+    await A2.locator('#grid .tile').nth(1).click(); await A2.fill('#tLabel', 'bed'); await A2.click('#tSave')
+    await A2.wait_for_timeout(100); await sync(A2); await sync(A)
+    r = await ev(A, '(()=>{const b=state.boards.find(b=>b.name==="Bath");return b.kind+":"+b.tiles.map(t=>t.label).join("|")})()')
+    ok(r == 'ft:First|bed', 'kind should survive a merge: ' + r)
 
 # ---------------- backup file ----------------
 

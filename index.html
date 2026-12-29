@@ -63,6 +63,19 @@ dialog::backdrop{background:rgba(0,0,0,.45)}
 .swatches .custom input{position:absolute;inset:0;opacity:0;width:100%;height:100%;cursor:pointer}
 .swatches [aria-pressed=true]{outline:3px solid var(--accent);outline-offset:2px}
 .dlg>*{flex-shrink:0}
+/* First / Then boards: two big tiles with an arrow between them */
+#grid.ft{display:flex;flex-direction:column;align-items:stretch;gap:8px;height:calc(100dvh - var(--hdr,72px));box-sizing:border-box}
+@media (orientation:landscape){#grid.ft{flex-direction:row}}
+#grid.ft .tile{flex:1;aspect-ratio:auto;min-height:0;min-width:0;border-width:3px;padding:12px;padding-top:30px}
+#grid.ft .tile .label{font-size:clamp(24px,7vw,46px);white-space:normal;padding-top:8px}
+#grid.ft .tile.noimg .label{font-size:clamp(30px,11vw,72px)}
+#grid.ft .eyebrow{position:absolute;top:8px;left:12px;font-weight:800;font-size:13px;letter-spacing:.14em}
+#grid.ft .eyebrow.first{color:#c93e1f}#grid.ft .eyebrow.then{color:#106660}
+#grid.ft .ftArrow{flex:none;align-self:center;font-size:30px;line-height:1;color:var(--muted);transform:rotate(90deg)}
+@media (orientation:landscape){#grid.ft .ftArrow{transform:none}}
+#ftBanner .row{display:flex;gap:6px;flex:none}
+body.editing #grid.ft .tile.silent::after{left:auto;top:auto;right:6px;bottom:6px}
+#ftBanner .ghost{background:transparent;color:var(--muted);border:1px solid var(--line)}
 #toast{position:fixed;left:50%;bottom:max(20px,env(safe-area-inset-bottom));transform:translateX(-50%);z-index:20;
   background:var(--ink);color:var(--bg);padding:10px 16px;border-radius:12px;font-weight:600;max-width:90vw;box-shadow:0 4px 16px rgba(0,0,0,.25)}
 #tMoveTo{flex:1;min-width:0}
@@ -101,6 +114,8 @@ dialog::backdrop{background:rgba(0,0,0,.45)}
 <main>
   <div id="addBanner" class="banner" hidden><span id="addBannerText">A board was shared with you.</span> <button type="button">Add it</button></div>
   <p id="roNote" class="banner" hidden>This shared board is view-only.</p>
+  <div id="ftBanner" class="banner" hidden><span id="ftBannerText"></span>
+    <span class="row"><button type="button" id="ftImport">Bring them in</button><button type="button" id="ftSkip" class="ghost" aria-label="Not now">✕</button></span></div>
   <div id="toast" role="status" hidden></div>
   <div id="grid"></div>
   <p id="empty" hidden>This board is empty.<br>Tap <b>Edit</b>, then <b>+</b> to add tiles.</p>
@@ -170,7 +185,7 @@ dialog::backdrop{background:rgba(0,0,0,.45)}
 <dialog id="boardDlg"><div class="dlg">
   <h2>Board</h2>
   <label class="field">Name<input id="bName" maxlength="30"></label>
-  <label class="field">Columns: <output id="bColsOut"></output><input id="bCols" type="range" min="2" max="6" step="1"></label>
+  <label class="field" id="bColsField">Columns: <output id="bColsOut"></output><input id="bCols" type="range" min="2" max="6" step="1"></label>
   <div class="field" id="bDrive" hidden>Google Drive
     <p class="hint" id="bDriveStatus"></p>
     <div class="row">
@@ -281,14 +296,22 @@ function render(){
   // that link to them, and the bar only shows a way back to the first board (Home) when you're elsewhere.
   const chip=(text,cls,fn)=>{const c=document.createElement('button');c.className='chip'+cls;c.textContent=text;c.onclick=fn;chips.appendChild(c);};
   const go=id=>()=>{state.current=id;save();render();};
-  if(editing){for(const bd of state.boards)chip(bd.name,bd.id===b.id?' on':'',go(bd.id));chip('+ Board',' add',newBoard);}
+  if(editing){for(const bd of state.boards)chip(bd.name,bd.id===b.id?' on':'',go(bd.id));
+    chip('+ Board',' add',()=>newBoard());chip('+ First / Then',' add ftadd',()=>newBoard('ft'));}
   else if(b.id!==state.boards[0].id)chip('⌂ '+state.boards[0].name,' home',go(state.boards[0].id));
   const g=$('#grid');g.style.setProperty('--cols',b.cols);g.innerHTML='';
-  for(const t of b.tiles)g.appendChild(tileEl(t));
-  if(editing&&!ro(b)){const a=document.createElement('button');a.className='add-tile';a.innerHTML='<span>+</span><small>Add tile</small>';
+  const ft=isFT(b);g.classList.toggle('ft',ft);
+  if(ft){
+    document.documentElement.style.setProperty('--hdr',$('header').offsetHeight+'px');
+    b.tiles.slice(0,2).forEach((t,i)=>{const el=tileEl(t),e=document.createElement('span');
+      e.className='eyebrow '+(i?'then':'first');e.textContent=i?'THEN':'FIRST';el.prepend(e);
+      if(i){const a=document.createElement('div');a.className='ftArrow';a.textContent='→';a.setAttribute('aria-hidden','true');g.appendChild(a);}
+      g.appendChild(el);});
+  }else for(const t of b.tiles)g.appendChild(tileEl(t));
+  if(editing&&!ro(b)&&!ft){const a=document.createElement('button');a.className='add-tile';a.innerHTML='<span>+</span><small>Add tile</small>';
     a.onclick=()=>openEditor(null);g.appendChild(a);}
   $('#empty').hidden=editing||b.tiles.length>0;
-  if(sortable)sortable.option('disabled',!editing||ro(b));
+  if(sortable)sortable.option('disabled',!editing||ro(b)||ft);
   $('#roNote').hidden=!(editing&&ro(b));
 }
 function tileEl(t){
@@ -311,11 +334,17 @@ function press(t,el){
 }
 
 /* ---------- boards ---------- */
-function newBoard(){const name=(prompt('Name for the new board')||'').trim();if(!name)return;
-  const b={id:uid(),name,cols:cur().cols||4,tiles:[],metaAt:Date.now()};state.boards.push(b);state.current=b.id;save();render();
+// A First / Then board is a board of exactly two tiles, shown big with an arrow: first this, then that.
+const isFT=b=>b?.kind==='ft';
+const FT_COLORS=['#ffdfcf','#d3f1ea'];
+function ftTiles(first,then){const now=Date.now();
+  return [{id:uid(),label:first||'First',color:FT_COLORS[0],updatedAt:now},{id:uid(),label:then||'Then',color:FT_COLORS[1],updatedAt:now}];}
+function newBoard(kind){const name=(prompt(kind==='ft'?'Name for the First / Then board (e.g. Bedtime)':'Name for the new board')||'').trim();if(!name)return;
+  const b={id:uid(),name,cols:cur().cols||4,tiles:kind==='ft'?ftTiles():[],metaAt:Date.now()};if(kind==='ft')b.kind='ft';
+  state.boards.push(b);state.current=b.id;save();render();
   if(signedIn())scheduleSync();}
 function openBoardDlg(){const b=cur();$('#bName').value=b.name;$('#bCols').value=b.cols;$('#bColsOut').textContent=b.cols;
-  $('#bName').disabled=$('#bCols').disabled=ro(b);
+  $('#bName').disabled=$('#bCols').disabled=ro(b);$('#bColsField').hidden=isFT(b);
   $('#bDelete').hidden=state.boards.length<2;$('#bDelete').textContent=b.drive&&!b.drive.owned?'Remove this board from this phone':'Delete this board';
   refreshDriveUI();$('#boardDlg').showModal();}
 $('#bSyncNow').onclick=()=>syncAll(true);
@@ -381,14 +410,14 @@ function openEditor(id){
     img:t?.imageId?{kind:'id',value:t.imageId}:t?.imageUrl?{kind:'url',value:t.imageUrl}:{kind:null},
     aud:t&&voiceOf(t)?{kind:'id',value:voiceOf(t)}:{kind:null}};
   $('#tTitle').textContent=t?'Edit tile':'New tile';
-  $('#tLabel').value=draft.label;$('#tDelete').hidden=!t;
+  $('#tLabel').value=draft.label;$('#tDelete').hidden=!t||isFT(b);$('#tMove').hidden=isFT(b);
   $('#symPanel').hidden=true;$('#symResults').innerHTML='';$('#symQ').value='';
   const sel=$('#tLink');sel.innerHTML='<option value="">— nothing —</option>';
   for(const x of state.boards)if(x.id!==b.id){const o=document.createElement('option');o.value=x.id;o.textContent=x.name;sel.appendChild(o);}
   sel.value=draft.link;
   // Move/copy targets: other boards this phone can edit.
   const mv=$('#tMoveTo');mv.innerHTML='';
-  for(const x of state.boards)if(x.id!==b.id&&!ro(x)){const o=document.createElement('option');o.value=x.id;o.textContent=x.name;mv.appendChild(o);}
+  for(const x of state.boards)if(x.id!==b.id&&!ro(x)&&!isFT(x)){const o=document.createElement('option');o.value=x.id;o.textContent=x.name;mv.appendChild(o);}
   $('#tMoveField').hidden=!t||!mv.options.length;
   setTypes();setSwatches();refreshPreview();$('#tileDlg').showModal();
 }
@@ -729,7 +758,7 @@ function mergeBoards(local,remote){
   const first=(local.orderAt||0)>=(remote.orderAt||0)?local:remote,second=first===local?remote:local;
   const order=[...first.tiles,...second.tiles].map(t=>t.id).filter((id,i,a)=>a.indexOf(id)===i&&tiles.has(id));
   const meta=(local.metaAt||0)>=(remote.metaAt||0)?local:remote;
-  return {id:local.id,name:meta.name,cols:meta.cols,metaAt:Math.max(local.metaAt||0,remote.metaAt||0),
+  return {id:local.id,...((local.kind||remote.kind)?{kind:local.kind||remote.kind}:{}),name:meta.name,cols:meta.cols,metaAt:Math.max(local.metaAt||0,remote.metaAt||0),
     orderAt:Math.max(local.orderAt||0,remote.orderAt||0),deleted,tiles:order.map(id=>tiles.get(id))};
 }
 const boardJSON=b=>{const {drive,...x}=b;return JSON.stringify(x);};
@@ -1018,8 +1047,37 @@ $('#fileImport').onchange=async e=>{const f=e.target.files[0];e.target.value='';
     for(const u of urlCache.values())URL.revokeObjectURL(u);urlCache.clear();
     for(const [id,d] of Object.entries(data.media||{}))await mediaPut(id,await (await fetch(d)).blob());
     state=data.state;normalize();await save();$('#boardDlg').close();render();
-  }catch(err){alert('That file isn\'t a B/Chat backup.');}
+  }catch(err){
+    // A backup file from the First/Then app: add its boards as First / Then boards (nothing is replaced).
+    try{const data=JSON.parse(await f.text()),list=(Array.isArray(data)?data:data.boards||[]).filter(isOldFT);
+      if(list.length){const n=await importFirstThen(list);$('#boardDlg').close();
+        toast(n?`Added ${n} First / Then board${n===1?'':'s'}`:'Those boards are already here');return;}}catch(e){}
+    alert('That file isn\'t a B/Chat or First / Then backup.');}
 };
+
+/* ---------- First/Then app boards ---------- */
+const FT_KEY='firstThenBoards.v1';
+const isOldFT=b=>b&&typeof b.id==='string'&&b.first&&typeof b.first==='object'&&b.then&&typeof b.then==='object';
+function firstThenAppBoards(){try{const a=JSON.parse(localStorage.getItem(FT_KEY)||'[]');return Array.isArray(a)?a.filter(isOldFT):[];}catch(e){return [];}}
+async function importFirstThen(list){
+  const done=state.ftImported||(state.ftImported={});let n=0;
+  for(const o of list){if(done[o.id])continue;
+    const tiles=ftTiles((o.first.label||'').trim(),(o.then.label||'').trim());
+    for(const [t,side] of [[tiles[0],o.first],[tiles[1],o.then]])
+      if(side.image){try{const blob=await (await fetch(side.image)).blob();t.imageId=uid();await mediaPut(t.imageId,blob);}catch(e){}}
+    state.boards.push({id:uid(),kind:'ft',name:(o.name||'').trim()||'First / Then',cols:4,tiles,metaAt:Date.now()});
+    done[o.id]=Date.now();n++;}
+  await save();render();if(n&&signedIn())scheduleSync();
+  return n;
+}
+function offerFirstThen(){
+  const left=firstThenAppBoards().filter(o=>!state.ftImported?.[o.id]);
+  const bn=$('#ftBanner');bn.hidden=!left.length||state.ftSkipped;
+  $('#ftBannerText').textContent=`You have ${left.length} board${left.length===1?'':'s'} in the First / Then app.`;
+}
+$('#ftImport').onclick=async()=>{const n=await importFirstThen(firstThenAppBoards());$('#ftBanner').hidden=true;
+  toast(n?`Brought in ${n} First / Then board${n===1?'':'s'}`:'Already brought in');};
+$('#ftSkip').onclick=()=>{state.ftSkipped=true;save();$('#ftBanner').hidden=true;};
 
 /* ---------- init ---------- */
 $('#editBtn').onclick=()=>{editing=!editing;render();};
@@ -1028,6 +1086,7 @@ $('#boardBtn').onclick=openBoardDlg;
   db=await openDB();
   state=await kvGet('state')||{boards:[{id:uid(),name:'Home',cols:4,tiles:[]}],current:null};
   normalize();
+  offerFirstThen();
   if(navigator.storage?.persist)navigator.storage.persist().catch(()=>{});
   // Keeps a copy of the app on the phone so it opens without a signal (see sw.js).
   if('serviceWorker' in navigator)navigator.serviceWorker.register('sw.js').catch(()=>{});
