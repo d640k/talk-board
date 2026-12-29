@@ -124,6 +124,7 @@ body.editing #grid.ft .tile.silent::after{left:auto;top:auto;right:6px;bottom:6p
 <dialog id="tileDlg"><div class="dlg">
   <h2 id="tTitle">Tile</h2>
   <div class="tile preview" id="tPrev"><div class="pic"><img id="tImg" alt=""></div><span class="label" id="tPrevLabel"></span></div>
+  <label class="field" id="tUseField">Use an existing tile<select id="tUse"></select></label>
   <label class="field">Label<input id="tLabel" maxlength="40" autocomplete="off" placeholder="e.g. snack"></label>
   <div class="field">Picture
     <div class="row">
@@ -419,10 +420,30 @@ function openEditor(id){
   const mv=$('#tMoveTo');mv.innerHTML='';
   for(const x of state.boards)if(x.id!==b.id&&!ro(x)&&!isFT(x)){const o=document.createElement('option');o.value=x.id;o.textContent=x.name;mv.appendChild(o);}
   $('#tMoveField').hidden=!t||!mv.options.length;
+  // First / Then halves can start from any tile on your other boards.
+  const use=$('#tUse');use.innerHTML='<option value="">— pick a tile —</option>';
+  if(isFT(b))for(const x of state.boards)if(x.id!==b.id&&x.tiles.length){
+    const g=document.createElement('optgroup');g.label=x.name;
+    for(const y of x.tiles){const o=document.createElement('option');o.value=x.id+'/'+y.id;o.textContent=y.label||'(picture)';g.appendChild(o);}
+    use.appendChild(g);}
+  $('#tUseField').hidden=!isFT(b)||use.options.length<2;
   setTypes();setSwatches();refreshPreview();$('#tileDlg').showModal();
 }
 $('#tLabel').oninput=e=>{draft.label=e.target.value;$('#tPrevLabel').textContent=draft.label;};
 $('#tLink').onchange=e=>draft.link=e.target.value;
+// Fill the editor from another tile: word, picture, word type, link and your recording. The half keeps its
+// First / Then colour. Saving makes independent copies, so editing one later doesn't change the other.
+$('#tUse').onchange=async e=>{
+  const [bid,tid]=e.target.value.split('/'),src=state.boards.find(x=>x.id===bid)?.tiles.find(y=>y.id===tid);
+  e.target.value='';if(!src||!draft)return;const d=draft;
+  const img=src.imageId?await mediaGet(src.imageId):null,v=voiceOf(src),aud=v?await mediaGet(v):null;
+  if(draft!==d)return;
+  d.label=src.label||'';$('#tLabel').value=d.label;d.type=src.type||'';d.link=src.link&&src.link!==cur().id?src.link:'';$('#tLink').value=d.link;
+  d.img=img?{kind:'blob',value:img}:src.imageUrl?{kind:'url',value:src.imageUrl}:{kind:null};d.imgSrc=img;d.crop=null;
+  d.aud=aud?{kind:'blob',value:aud}:{kind:null};
+  setTypes();await refreshPreview();
+  if(aud)$('#tAudStatus').textContent='Your recording from that tile comes with it.';
+};
 // Move keeps the tile's id, so everyone's recordings for it come along. Copy makes a new tile:
 // your own recording and the picture are copied with it; other people record their own.
 async function moveOrCopy(copy){

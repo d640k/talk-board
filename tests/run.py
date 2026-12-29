@@ -547,6 +547,28 @@ async def first_then_board_create_edit_and_use(c):
     ok(not pg.errors, pg.errors)
 
 @test
+async def first_then_half_from_an_existing_tile(c):
+    pg = await c.page()
+    await editing(pg); await pg.click('.add-tile'); await pg.fill('#tLabel', 'park')
+    await pg.set_input_files('#fileImg', files=[{'name': 'p.png', 'mimeType': 'image/png', 'buffer': png(300, 200)}])
+    await pg.wait_for_selector('#tPrev.editable'); await pg.locator('#tTypes button', has_text='Things').click()
+    await pg.click('#tSave'); await pg.wait_for_timeout(150)
+    park = (await tile_ids(pg))[0]; await set_voice(pg, park, 'park-voice')
+    await make_ft(pg)
+    await pg.locator('#grid .tile').nth(1).click()
+    ok(await pg.is_visible('#tUseField'), 'First / Then halves should offer existing tiles')
+    await pg.select_option('#tUse', label='park'); await pg.wait_for_function('document.querySelector("#tLabel").value==="park"')
+    await pg.click('#tSave'); await pg.wait_for_timeout(150)
+    then = await ev(pg, '(()=>{const t=cur().tiles[1];return {label:t.label,type:t.type,color:t.color,img:!!t.imageId,id:t.id}})()')
+    ok(then['label'] == 'park' and then['type'] == 'things' and then['img'] and then['color'] == '#d3f1ea', then)
+    ok(await voice_text(pg, then['id']) == 'park-voice', 'my recording should come with it')
+    ok(await ev(pg, 'state.boards[0].tiles[0].imageId') != await ev(pg, 'cur().tiles[1].imageId'), 'the picture should be its own copy')
+    await pg.locator('#grid .tile').nth(1).click(); await pg.fill('#tLabel', 'playground'); await pg.click('#tSave'); await pg.wait_for_timeout(100)
+    ok(await ev(pg, 'state.boards[0].tiles[0].label') == 'park' and await voice_text(pg, park) == 'park-voice', 'the original tile is untouched')
+    await pg.locator('.chip', has_text='Home').click(); await pg.locator('#grid .tile', has_text='park').click()
+    ok(not await pg.is_visible('#tUseField'), 'normal boards do not show the picker')
+
+@test
 async def first_then_boards_are_not_move_targets(c):
     pg = await c.page()
     await add_tile(pg, 'eat'); await make_ft(pg)
