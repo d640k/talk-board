@@ -569,6 +569,45 @@ async def first_then_half_from_an_existing_tile(c):
     ok(not await pg.is_visible('#tUseField'), 'normal boards do not show the picker')
 
 @test
+async def first_then_boards_are_marked(c):
+    pg = await c.page()
+    pg.prompt_text = 'Bath'; await editing(pg); await pg.click('.chip.add')       # a normal board
+    await make_ft(pg, 'Bath time')
+    await pg.locator('.chip', has_text='Home').click()
+    marks = await ev(pg, '[...document.querySelectorAll("#chips .chip")].map(c=>c.textContent)')
+    ok('Bath time1→2' in marks and 'Bath' in marks, 'the First / Then tab should carry the 1→2 mark: ' + str(marks))
+    await pg.click('.add-tile'); await pg.fill('#tLabel', 'bath')
+    opts = await ev(pg, '[...document.querySelectorAll("#tLink option")].map(o=>o.textContent)')
+    ok('Bath time (First → Then)' in opts and 'Bath' in opts, opts)
+    await pg.select_option('#tLink', label='Bath time (First → Then)'); await pg.click('#tSave'); await pg.wait_for_timeout(100)
+    badge = pg.locator('#grid .tile', has_text='bath').locator('.badge')
+    ok(await badge.text_content() == '1→2' and 'ft' in await badge.get_attribute('class'), 'a tile opening a First / Then board shows 1→2')
+    await pg.click('.add-tile'); await pg.fill('#tLabel', 'tub')
+    await pg.select_option('#tLink', label='Bath'); await pg.click('#tSave'); await pg.wait_for_timeout(100)
+    ok(await pg.locator('#grid .tile', has_text='tub').locator('.badge').text_content() == '▸', 'normal boards keep the ▸')
+
+@test
+async def link_tile_can_open_without_sound(c):
+    pg = await c.page()
+    pg.prompt_text = 'Food'; await editing(pg); await pg.click('.chip.add'); await pg.locator('.chip', has_text='Home').click()
+    await pg.click('.add-tile'); await pg.fill('#tLabel', 'food')
+    ok(not await pg.is_visible('#tQuietField'), 'the switch only shows once the tile opens a board')
+    await pg.select_option('#tLink', label='Food')
+    ok(await pg.is_visible('#tQuietField'), 'the switch should show for a tile that opens a board')
+    await pg.check('#tQuiet'); await pg.click('#tSave'); await pg.wait_for_timeout(100)
+    ok(await ev(pg, 'cur().tiles[0].quiet') is True, 'should be saved on the tile')
+    ok(await pg.locator('#grid .tile.silent').count() == 0, 'a deliberately silent tile needs no "no sound" reminder')
+    await pg.click('#editBtn')
+    await ev(pg, '(()=>{window.said=[];speechSynthesis.speak=u=>said.push(u.text);})()')
+    await pg.locator('#grid .tile', has_text='food').click(); await pg.wait_for_timeout(100)
+    ok(await ev(pg, 'said') == [] and await ev(pg, 'cur().name') == 'Food', 'should open the board without speaking')
+    await pg.click('.chip.home'); await pg.click('#editBtn'); await pg.locator('#grid .tile', has_text='food').click()
+    ok(await pg.is_checked('#tQuiet'), 'the switch should show its saved state')
+    await pg.uncheck('#tQuiet'); await pg.click('#tSave'); await pg.click('#editBtn')
+    await pg.locator('#grid .tile', has_text='food').click(); await pg.wait_for_timeout(100)
+    ok(await ev(pg, 'said') == ['food'], 'turned off, it speaks again: ' + str(await ev(pg, 'said')))
+
+@test
 async def first_then_boards_are_not_move_targets(c):
     pg = await c.page()
     await add_tile(pg, 'eat'); await make_ft(pg)

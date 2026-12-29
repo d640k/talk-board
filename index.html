@@ -33,8 +33,16 @@ body.editing #editBtn{background:var(--accent);color:var(--accent-ink);border-co
 .tile.noimg .pic{display:none}
 .tile.noimg .label{flex:1;display:flex;align-items:center;justify-content:center;white-space:normal;font-size:clamp(14px,4.4vw,26px)}
 .tile .badge{position:absolute;top:4px;right:6px;font-style:normal;font-weight:800;opacity:.55}
+/* "1→2" marks a First / Then board: on tiles that open one, and on its tab */
+.tile .badge.ft,.ftmark{font-style:normal;font-weight:800;font-size:11px;letter-spacing:-.02em;line-height:1;
+  background:#1f8a82;color:#fff;border-radius:999px;padding:3px 6px;opacity:1}
+.tile .badge.ft{top:5px;right:5px}
+.chip .ftmark{margin-left:6px;vertical-align:2px}
+.chip.on .ftmark{background:#fff;color:#1f8a82}
+.check{display:flex;align-items:center;gap:10px;font-weight:600;font-size:14px}
+.check input{width:20px;height:20px;accent-color:var(--accent)}
 body.editing .tile{border-style:dashed;border-color:rgba(0,0,0,.35)}
-body.editing .tile.silent::after{content:"no sound";position:absolute;left:4px;top:4px;font-size:10px;font-weight:700;background:rgba(0,0,0,.65);color:#fff;border-radius:6px;padding:1px 5px}
+body.editing .tile.silent::after{content:"🔇";position:absolute;left:4px;top:4px;font-size:11px;line-height:1;background:rgba(0,0,0,.6);border-radius:999px;padding:3px 4px}
 .add-tile{border:2px dashed var(--line);background:transparent;color:var(--muted);align-items:center;justify-content:center}
 .add-tile span{font-size:34px;line-height:1}
 .ghosting{opacity:.35}
@@ -153,6 +161,7 @@ body.editing #grid.ft .tile.silent::after{left:auto;top:auto;right:6px;bottom:6p
   <div class="field">Word type<div id="tTypes" class="wtypes"></div><p class="hint">Sets the colour. You can still pick any colour below.</p></div>
   <div class="field">Color<div id="tColors" class="swatches"></div></div>
   <label class="field">Tapping also opens<select id="tLink"></select></label>
+  <label class="check" id="tQuietField"><input type="checkbox" id="tQuiet"> Just open the board, no sound</label>
   <div class="field" id="tMoveField">Move or copy to another board
     <div class="row"><select id="tMoveTo"></select>
       <button type="button" id="tMove">Move</button><button type="button" id="tCopy">Copy</button></div>
@@ -295,9 +304,11 @@ function render(){
   const chips=$('#chips');chips.innerHTML='';
   // Edit mode lists every board so each one can be reached and managed. In play mode boards open from tiles
   // that link to them, and the bar only shows a way back to the first board (Home) when you're elsewhere.
-  const chip=(text,cls,fn)=>{const c=document.createElement('button');c.className='chip'+cls;c.textContent=text;c.onclick=fn;chips.appendChild(c);};
+  const chip=(text,cls,fn,ft)=>{const c=document.createElement('button');c.className='chip'+cls;c.textContent=text;c.onclick=fn;
+    if(ft){const m=document.createElement('i');m.className='ftmark';m.textContent='1→2';m.title='First / Then board';c.appendChild(m);}
+    chips.appendChild(c);};
   const go=id=>()=>{state.current=id;save();render();};
-  if(editing){for(const bd of state.boards)chip(bd.name,bd.id===b.id?' on':'',go(bd.id));
+  if(editing){for(const bd of state.boards)chip(bd.name,bd.id===b.id?' on':'',go(bd.id),isFT(bd));
     chip('+ Board',' add',()=>newBoard());chip('+ First / Then',' add ftadd',()=>newBoard('ft'));}
   else if(b.id!==state.boards[0].id)chip('⌂ '+state.boards[0].name,' home',go(state.boards[0].id));
   const g=$('#grid');g.style.setProperty('--cols',b.cols);g.innerHTML='';
@@ -324,19 +335,24 @@ function tileEl(t){
   if(!voiceOf(t))el.classList.add('silent');
   const l=document.createElement('span');l.className='label';l.textContent=t.label||'';
   el.append(pic,l);
-  if(t.link){const i=document.createElement('i');i.className='badge';i.textContent='▸';el.appendChild(i);}
+  if(t.link){const i=document.createElement('i'),to=state.boards.find(x=>x.id===t.link);
+    i.className='badge'+(isFT(to)?' ft':'');i.textContent=isFT(to)?'1→2':'▸';
+    if(isFT(to))i.title='Opens a First / Then board';el.appendChild(i);}
+  if(t.link&&t.quiet)el.classList.remove('silent');   // meant to be silent: no "no sound" reminder
   el.onclick=()=>{if(Date.now()-lastDrag<400)return;editing&&!ro()?openEditor(t.id):press(t,el);};
   return el;
 }
 function press(t,el){
   el.animate([{transform:'scale(1)'},{transform:'scale(.92)'},{transform:'scale(1)'}],{duration:220});
-  playTile(t);
-  if(t.link&&state.boards.some(b=>b.id===t.link)){state.current=t.link;save();render();}
+  const opens=t.link&&state.boards.some(b=>b.id===t.link);
+  if(!(opens&&t.quiet))playTile(t);
+  if(opens){state.current=t.link;save();render();}
 }
 
 /* ---------- boards ---------- */
 // A First / Then board is a board of exactly two tiles, shown big with an arrow: first this, then that.
 const isFT=b=>b?.kind==='ft';
+const boardLabel=b=>isFT(b)?`${b.name} (First → Then)`:b.name;
 const FT_COLORS=['#ffdfcf','#d3f1ea'];
 function ftTiles(first,then){const now=Date.now();
   return [{id:uid(),label:first||'First',color:FT_COLORS[0],updatedAt:now},{id:uid(),label:then||'Then',color:FT_COLORS[1],updatedAt:now}];}
@@ -414,8 +430,8 @@ function openEditor(id){
   $('#tLabel').value=draft.label;$('#tDelete').hidden=!t||isFT(b);$('#tMove').hidden=isFT(b);
   $('#symPanel').hidden=true;$('#symResults').innerHTML='';$('#symQ').value='';
   const sel=$('#tLink');sel.innerHTML='<option value="">— nothing —</option>';
-  for(const x of state.boards)if(x.id!==b.id){const o=document.createElement('option');o.value=x.id;o.textContent=x.name;sel.appendChild(o);}
-  sel.value=draft.link;
+  for(const x of state.boards)if(x.id!==b.id){const o=document.createElement('option');o.value=x.id;o.textContent=boardLabel(x);sel.appendChild(o);}
+  sel.value=draft.link;$('#tQuiet').checked=!!t?.quiet;$('#tQuietField').hidden=!draft.link;
   // Move/copy targets: other boards this phone can edit.
   const mv=$('#tMoveTo');mv.innerHTML='';
   for(const x of state.boards)if(x.id!==b.id&&!ro(x)&&!isFT(x)){const o=document.createElement('option');o.value=x.id;o.textContent=x.name;mv.appendChild(o);}
@@ -423,14 +439,14 @@ function openEditor(id){
   // First / Then halves can start from any tile on your other boards.
   const use=$('#tUse');use.innerHTML='<option value="">— pick a tile —</option>';
   if(isFT(b))for(const x of state.boards)if(x.id!==b.id&&x.tiles.length){
-    const g=document.createElement('optgroup');g.label=x.name;
+    const g=document.createElement('optgroup');g.label=boardLabel(x);
     for(const y of x.tiles){const o=document.createElement('option');o.value=x.id+'/'+y.id;o.textContent=y.label||'(picture)';g.appendChild(o);}
     use.appendChild(g);}
   $('#tUseField').hidden=!isFT(b)||use.options.length<2;
   setTypes();setSwatches();refreshPreview();$('#tileDlg').showModal();
 }
 $('#tLabel').oninput=e=>{draft.label=e.target.value;$('#tPrevLabel').textContent=draft.label;};
-$('#tLink').onchange=e=>draft.link=e.target.value;
+$('#tLink').onchange=e=>{draft.link=e.target.value;$('#tQuietField').hidden=!draft.link;};
 // Fill the editor from another tile: word, picture, word type, link and your recording. The half keeps its
 // First / Then colour. Saving makes independent copies, so editing one later doesn't change the other.
 $('#tUse').onchange=async e=>{
@@ -438,7 +454,7 @@ $('#tUse').onchange=async e=>{
   e.target.value='';if(!src||!draft)return;const d=draft;
   const img=src.imageId?await mediaGet(src.imageId):null,v=voiceOf(src),aud=v?await mediaGet(v):null;
   if(draft!==d)return;
-  d.label=src.label||'';$('#tLabel').value=d.label;d.type=src.type||'';d.link=src.link&&src.link!==cur().id?src.link:'';$('#tLink').value=d.link;
+  d.label=src.label||'';$('#tLabel').value=d.label;d.type=src.type||'';d.link=src.link&&src.link!==cur().id?src.link:'';$('#tLink').value=d.link;$('#tQuiet').checked=!!(d.link&&src.quiet);$('#tQuietField').hidden=!d.link;
   d.img=img?{kind:'blob',value:img}:src.imageUrl?{kind:'url',value:src.imageUrl}:{kind:null};d.imgSrc=img;d.crop=null;
   d.aud=aud?{kind:'blob',value:aud}:{kind:null};
   setTypes();await refreshPreview();
@@ -648,10 +664,11 @@ $('#tSave').onclick=async()=>{
   if(!label&&!draft.img.kind){alert('Add a label or a picture.');return;}
   const b=cur();let t=draft.id?b.tiles.find(x=>x.id===draft.id):null;
   const isNew=!t;if(!t){t={id:uid()};b.tiles.push(t);}
-  const sig=()=>JSON.stringify([t.label||'',t.color||PALETTE[0],t.link||'',t.type||'',t.imageId||null,t.imageUrl||null]);
+  const sig=()=>JSON.stringify([t.label||'',t.color||PALETTE[0],t.link||'',t.type||'',t.imageId||null,t.imageUrl||null,!!t.quiet]);
   const shared=sig();
   const oldImg=t.imageId,oldAud=voiceOf(t);
   t.label=label;t.color=draft.color;t.link=draft.link;t.type=draft.type;
+  if(draft.link&&$('#tQuiet').checked)t.quiet=true;else delete t.quiet;
   if(draft.img.kind==='blob'){t.imageId=uid();await mediaPut(t.imageId,draft.img.value);t.imageUrl=null;}
   else if(draft.img.kind==='url'){t.imageId=null;t.imageUrl=draft.img.value;}
   else if(draft.img.kind!=='id'){t.imageId=null;t.imageUrl=null;}
