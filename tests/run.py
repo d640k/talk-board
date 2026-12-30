@@ -111,6 +111,7 @@ class FakeDrive:
             if not f: return await j({}, 404)
             if q.get('alt') == ['media']: return await route.fulfill(status=200, body=f['body'])
             return await j({'version': str(f['version']), 'trashed': f.get('trashed', False), 'ownedByMe': f.get('owner') == s.name,
+                            'mimeType': f['meta'].get('mimeType'),
                             'appProperties': f['meta'].get('appProperties', {}), 'capabilities': {'canEdit': s.can_edit(f)}})
         if '/upload/' in u.path:
             meta, data = s.multipart(req)
@@ -663,6 +664,127 @@ async def first_then_board_syncs_as_first_then(c):
     await A2.wait_for_timeout(100); await sync(A2); await sync(A)
     r = await ev(A, '(()=>{const b=state.boards.find(b=>b.name==="Bath");return b.kind+":"+b.tiles.map(t=>t.label).join("|")})()')
     ok(r == 'ft:First|bed', 'kind should survive a merge: ' + r)
+
+# ---------------- video ----------------
+
+CLIP = os.path.join(HERE, 'fixtures', 'clip-720p-3s.webm')   # 3 s, 1280×720, with a tone (made with ffmpeg)
+SPEAK_STUB = '(()=>{window.said=[];speechSynthesis.speak=u=>{said.push(u.text);setTimeout(()=>u.onend&&u.onend(),10);};})()'
+
+async def add_video_tile(pg, label='go', say=True):
+    await editing(pg); await pg.click('.add-tile'); await pg.fill('#tLabel', label)
+    await pg.set_input_files('#fileVid', CLIP)
+    await pg.wait_for_function('/New video ready/.test(document.querySelector("#tVidStatus").textContent)', timeout=30000)
+    if not say: await pg.uncheck('#tVidSay')
+    await pg.click('#tSave'); await pg.wait_for_function('!document.querySelector("#tileDlg").open')
+    return (await tile_ids(pg))[-1]
+
+@test
+async def video_tile_add_and_play(c):
+    pg = await c.page()
+    await editing(pg); await pg.click('.add-tile'); await pg.fill('#tLabel', 'go')
+    ok(await pg.is_visible('#tVidField') and not await pg.is_visible('#tVidPlay'), 'video section, no Play until there is a video')
+    await pg.set_input_files('#fileVid', CLIP)
+    await pg.wait_for_function('/New video ready/.test(document.querySelector("#tVidStatus").textContent)', timeout=30000)
+    ok('(3 s)' in await pg.text_content('#tVidStatus'), await pg.text_content('#tVidStatus'))
+    ok(await ev(pg, 'draft.img.kind') == 'blob', 'a frame of the video should become the picture')
+    ok(await pg.is_checked('#tVidSay'), 'saying the word first is on by default')
+    await pg.click('#tSave'); await pg.wait_for_timeout(150)
+    t = await ev(pg, '(()=>{const t=cur().tiles[0];return {v:!!t.videoId,img:!!t.imageId,q:!!t.videoQuiet}})()')
+    ok(t == {'v': True, 'img': True, 'q': False}, t)
+    ok(await pg.locator('#grid .tile .vbadge').count() == 1, 'video tiles show ▶')
+    await pg.click('#editBtn'); await ev(pg, SPEAK_STUB)
+    await pg.locator('#grid .tile', has_text='go').click()
+    await pg.wait_for_selector('#videoView:not([hidden])')
+    ok(await ev(pg, 'said') == ['go'], 'the word should be said first')
+    await pg.wait_for_function('!document.querySelector("#videoEl").paused', timeout=5000)
+    await c.shot(pg, 'video-playing')
+    await pg.wait_for_selector('#videoView[hidden]', state='attached', timeout=10000)   # closes by itself at the end
+    ok(not pg.errors, pg.errors)
+
+@test
+async def video_without_saying_the_word(c):
+    pg = await c.page()
+    await add_video_tile(pg, 'go', say=False)
+    ok(await ev(pg, 'cur().tiles[0].videoQuiet') is True, 'saved')
+    ok(await pg.locator('#grid .tile.silent').count() == 0, 'no missing-recording reminder when the word is off')
+    await pg.click('#editBtn'); await ev(pg, SPEAK_STUB)
+    await pg.locator('#grid .tile', has_text='go').click(); await pg.wait_for_selector('#videoView:not([hidden])')
+    ok(await ev(pg, 'said') == [], 'should not speak')
+    await pg.click('#videoView'); await pg.wait_for_selector('#videoView[hidden]', state='attached')
+    ok(await ev(pg, 'document.querySelector("#videoEl").paused'), 'a tap closes and stops the video')
+
+@test
+async def video_large_clips_are_shrunk(c):
+    pg = await c.page()
+    await ev(pg, '(()=>{VIDEO.keepBelow=0;})()')     # treat the test clip as "large"
+    await editing(pg); await pg.click('.add-tile'); await pg.fill('#tLabel', 'go')
+    await pg.set_input_files('#fileVid', CLIP)
+    await pg.wait_for_function('/New video ready/.test(document.querySelector("#tVidStatus").textContent)', timeout=30000)
+    r = await ev(pg, """async()=>{const b=draft.vid.value,v=document.createElement('video');v.src=URL.createObjectURL(b);
+      await new Promise(r=>v.onloadedmetadata=r);return {w:v.videoWidth,h:v.videoHeight,size:b.size,type:b.type}}""")
+    ok(r['w'] == 640 and r['h'] == 360 and r['type'].startswith('video/'), r)
+    ok(r['size'] < 600000, 'about 1 MB per 10 s or less: ' + str(r['size']))
+
+@test
+async def video_too_long_is_refused(c):
+    pg = await c.page()
+    await ev(pg, '(()=>{VIDEO.maxSeconds=1;})()')
+    await editing(pg); await pg.click('.add-tile'); await pg.set_input_files('#fileVid', CLIP)
+    await pg.wait_for_function('/under a minute/.test(document.querySelector("#tVidStatus").textContent)', timeout=20000)
+    ok(await ev(pg, 'draft.vid.kind') is None, 'nothing should be kept')
+
+@test
+async def video_copies_with_its_tile(c):
+    pg = await c.page()
+    vid_tile = await add_video_tile(pg)
+    pg.prompt_text = 'Out'; await pg.click('.chip.add'); await pg.locator('.chip', has_text='Home').click()
+    await pg.locator('#grid .tile', has_text='go').click(); await pg.select_option('#tMoveTo', label='Out'); await pg.click('#tCopy')
+    await pg.wait_for_timeout(200)
+    r = await ev(pg, 'async()=>{const a=state.boards[0].tiles[0],b=state.boards[1].tiles[0];return [a.videoId!==b.videoId,!!(await mediaGet(b.videoId))]}')
+    ok(r == [True, True], 'a copy gets its own copy of the video: ' + str(r))
+
+@test
+async def drive_videos_are_separate_files(c):
+    me = FakeDrive('me')
+    A = await phone(c, me); await add_video_tile(A); await sync(A); await sync(A)
+    vids = [f for f in me.files.values() if f['meta'].get('appProperties', {}).get('talkboard') == 'video']
+    ok(len(vids) == 1 and vids[0]['meta']['mimeType'].startswith('video/') and len(vids[0]['body']) > 100000, 'one video file')
+    folder = me.files[vids[0]['meta']['parents'][0]]['meta']['name']
+    ok(folder == 'B/Chat – videos', folder)
+    board = json.loads(me.board_files()[0]['body'])
+    ok(len(me.board_files()[0]['body']) < 120000 and list(board['board']['videoFiles'].values()), 'the board only lists the video, it does not contain it')
+    A2 = await phone(c, me); await sync(A2)            # same account, another phone
+    tid = (await ev(A2, 'cur().tiles.map(t=>t.videoId)'))[0]
+    ok(await ev(A2, 'async v=>(await mediaGet(v))?.size>100000', tid), 'the video should download on my other phone')
+    await add_tile(A, 'eat'); await sync(A)
+    ok(len([f for f in me.files.values() if f['meta'].get('appProperties', {}).get('talkboard') == 'video']) == 1, 'editing the board does not re-upload the video')
+
+@test
+async def drive_shared_videos_reach_the_partner(c):
+    me, partner = FakeDrive('me'), FakeDrive('partner')
+    A = await phone(c, me); await add_tile(A, 'eat'); await sync(A)
+    await share_by_email(A, 'partner@example.com')
+    home = await ev(A, 'cur().drive.fileId'); me.share_to(partner, home)
+    B = await phone(c, partner); await ev(B, 'id=>addRemoteBoard(id)', home)
+    await add_video_tile(A); await sync(A); await sync(A)
+    vfile = list((await ev(A, 'cur().videoFiles')).values())[0]
+    ok([p['emailAddress'] for p in me.files[vfile].get('perms', [])] == ['partner@example.com'], 'a new video is shared with the board\'s people')
+    await sync(B)
+    ok(await B.is_visible('#addBanner') and 'A new video was shared with you' in await B.text_content('#addBanner'), await B.text_content('#addBanner'))
+    me.share_to(partner, vfile); await sync(B)        # the partner picks it once in Google's picker
+    tid = await ev(B, 'cur().tiles.find(t=>t.videoId).videoId')
+    ok(await ev(B, 'async v=>!!(await mediaGet(v))', tid) and not await B.is_visible('#addBanner'), 'video arrives, banner goes')
+    await share_by_email(A, 'aide@example.com')
+    ok(vfile in me.notified[-1][1], 'the share link includes the video so it is picked in the same step')
+
+@test
+async def drive_replacing_a_video_trashes_the_old_file(c):
+    me = FakeDrive('me')
+    A = await phone(c, me); await add_video_tile(A); await sync(A); await sync(A)
+    old = list((await ev(A, 'cur().videoFiles')).values())[0]
+    await editing(A); await A.locator('#grid .tile', has_text='go').click(); await A.click('#tVidRemove'); await A.click('#tSave')
+    await A.wait_for_timeout(150); await sync(A)
+    ok(me.files[old].get('trashed'), 'the removed video should go to Drive\'s trash')
 
 # ---------------- backup file ----------------
 

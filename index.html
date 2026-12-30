@@ -71,6 +71,14 @@ dialog::backdrop{background:rgba(0,0,0,.45)}
 .swatches .custom input{position:absolute;inset:0;opacity:0;width:100%;height:100%;cursor:pointer}
 .swatches [aria-pressed=true]{outline:3px solid var(--accent);outline-offset:2px}
 .dlg>*{flex-shrink:0}
+#videoView{position:fixed;inset:0;z-index:40;background:#000;display:flex;align-items:center;justify-content:center}
+#videoView video{width:100%;height:100%;object-fit:contain}
+#videoClose{position:absolute;top:max(12px,env(safe-area-inset-top));right:12px;width:44px;height:44px;border-radius:50%;
+  border:none;background:rgba(255,255,255,.2);color:#fff;font-size:20px}
+.tile .vbadge{position:absolute;bottom:5px;right:5px;font-style:normal;font-size:11px;line-height:1;background:rgba(0,0,0,.6);color:#fff;
+  border-radius:999px;padding:3px 5px 3px 6px;pointer-events:none}
+.tile .pic{position:relative}
+.tile .pic .vbadge{bottom:auto;right:auto;top:50%;left:50%;transform:translate(-50%,-50%);font-size:15px;padding:7px 8px 7px 10px}
 /* First / Then boards: two big tiles with an arrow between them */
 #grid.ft{display:flex;flex-direction:column;align-items:stretch;gap:8px;height:calc(100dvh - var(--hdr,72px));box-sizing:border-box}
 @media (orientation:landscape){#grid.ft{flex-direction:row}}
@@ -125,6 +133,7 @@ body.editing #grid.ft .tile.silent::after{left:auto;top:auto;right:6px;bottom:6p
   <div id="ftBanner" class="banner" hidden><span id="ftBannerText"></span>
     <span class="row"><button type="button" id="ftImport">Bring them in</button><button type="button" id="ftSkip" class="ghost" aria-label="Not now">✕</button></span></div>
   <div id="toast" role="status" hidden></div>
+  <div id="videoView" hidden><video id="videoEl" playsinline></video><button type="button" id="videoClose" aria-label="Close video">✕</button></div>
   <div id="grid"></div>
   <p id="empty" hidden>This board is empty.<br>Tap <b>Edit</b>, then <b>+</b> to add tiles.</p>
 </main>
@@ -147,6 +156,16 @@ body.editing #grid.ft .tile.silent::after{left:auto;top:auto;right:6px;bottom:6p
       <div id="symResults" class="symgrid"></div>
       <p class="hint">Symbols by Sergio Palao, ARASAAC (CC BY-NC-SA).</p>
     </div>
+  </div>
+  <div class="field" id="tVidField">Video
+    <div class="row">
+      <button type="button" id="tVidRec">🎥 Record</button>
+      <button type="button" id="tVidPick">Choose video</button>
+      <button type="button" id="tVidPlay">▶ Play</button>
+      <button type="button" id="tVidRemove" class="ghost">Remove</button>
+    </div>
+    <p class="hint" id="tVidStatus"></p>
+    <label class="check" id="tVidSayField"><input type="checkbox" id="tVidSay"> Say the word before the video</label>
   </div>
   <div class="field">Sound
     <div class="row">
@@ -220,6 +239,8 @@ body.editing #grid.ft .tile.silent::after{left:auto;top:auto;right:6px;bottom:6p
 
 <input type="file" id="fileImg" accept="image/*" hidden>
 <input type="file" id="fileCam" accept="image/*" capture="environment" hidden>
+<input type="file" id="fileVid" accept="video/*" hidden>
+<input type="file" id="fileVidCam" accept="video/*" capture="environment" hidden>
 <input type="file" id="fileAud" accept="audio/*" hidden>
 <input type="file" id="fileImport" accept=".json,application/json" hidden>
 
@@ -268,10 +289,20 @@ async function mediaURL(id){if(!id)return null;if(urlCache.has(id))return urlCac
 /* ---------- speech ---------- */
 function speak(text){if(!('speechSynthesis' in window)||!text)return;speechSynthesis.cancel();
   const u=new SpeechSynthesisUtterance(text);u.lang='en-US';u.rate=.95;speechSynthesis.speak(u);}
-async function playTile(t){player.pause();if('speechSynthesis' in window)speechSynthesis.cancel();
+// wait: resolve once the word has been said (used before a video, so the two don't talk over each other).
+async function playTile(t,wait){player.pause();if('speechSynthesis' in window)speechSynthesis.cancel();
   const aid=voiceOf(t);
-  if(aid){const u=await mediaURL(aid);if(u){player.src=u;player.currentTime=0;player.play().catch(()=>{});return;}}
-  speak(t.label);}
+  if(aid){const u=await mediaURL(aid);if(u){player.src=u;player.currentTime=0;
+    const done=wait?new Promise(r=>{player.onended=r;player.onerror=r;setTimeout(r,8000);}):null;
+    player.play().catch(()=>{});if(done)await done;return;}}
+  if(!wait)return speak(t.label);
+  await new Promise(r=>{if(!('speechSynthesis' in window)||!t.label)return r();
+    const u=new SpeechSynthesisUtterance(t.label);u.lang='en-US';u.rate=.95;u.onend=u.onerror=()=>r();setTimeout(r,6000);speechSynthesis.speak(u);});}
+// Plays a video big over the board. Closes when it ends or on a tap; resolves then.
+function showVideo(url){return new Promise(res=>{
+  const v=$('#videoEl'),box=$('#videoView');v.src=url;v.currentTime=0;box.hidden=false;
+  const close=()=>{v.pause();box.hidden=true;v.onended=null;box.onclick=null;res();};
+  v.onended=()=>setTimeout(close,400);box.onclick=close;v.play().catch(()=>{});});}
 
 /* ---------- render ---------- */
 const voiceOf=t=>state.voice?.[t.id];
@@ -339,12 +370,18 @@ function tileEl(t){
     i.className='badge'+(isFT(to)?' ft':'');i.textContent=isFT(to)?'1→2':'▸';
     if(isFT(to))i.title='Opens a First / Then board';el.appendChild(i);}
   if(t.link&&t.quiet)el.classList.remove('silent');   // meant to be silent: no "no sound" reminder
+  if(t.videoId){const v=document.createElement('i');v.className='vbadge';v.textContent='▶';(el.classList.contains('noimg')?el:pic).appendChild(v);
+    if(t.videoQuiet)el.classList.remove('silent');}
   el.onclick=()=>{if(Date.now()-lastDrag<400)return;editing&&!ro()?openEditor(t.id):press(t,el);};
   return el;
 }
-function press(t,el){
+async function press(t,el){
   el.animate([{transform:'scale(1)'},{transform:'scale(.92)'},{transform:'scale(1)'}],{duration:220});
   const opens=t.link&&state.boards.some(b=>b.id===t.link);
+  if(t.videoId){const u=await mediaURL(t.videoId);
+    if(u){if(!t.videoQuiet&&!(opens&&t.quiet))await playTile(t,true);await showVideo(u);
+      if(opens){state.current=t.link;save();render();}return;}
+    toast('This video hasn\'t downloaded yet');}
   if(!(opens&&t.quiet))playTile(t);
   if(opens){state.current=t.link;save();render();}
 }
@@ -380,7 +417,7 @@ $('#bDelete').onclick=async()=>{const b=cur(),d=b.drive,theirs=d&&!d.owned;
     :`Delete "${b.name}" and all its tiles and recordings?`))return;
   // A board someone shared with you only leaves this phone: its recordings stay (here and in your Drive backup),
   // so adding it back brings them back. Deleting your own board removes it everywhere, recordings too.
-  for(const t of b.tiles){await mediaDel(t.imageId);if(!theirs)await setVoice(t.id,null);}
+  for(const t of b.tiles){await mediaDel(t.imageId);await mediaDel(t.videoId);if(!theirs){await setVoice(t.id,null);if(t.videoId)trashVideo(b,t.videoId);}}
   if(d){(state.dismissed||(state.dismissed={}))[d.fileId]=Date.now();   // don't bring it back on the next sync
     if(!theirs)(state.trash||(state.trash=[])).push(d.fileId);scheduleSync();}
   state.boards=state.boards.filter(x=>x.id!==b.id);
@@ -420,12 +457,21 @@ async function refreshPreview(){
   const a=draft.aud.kind;
   $('#tAudStatus').textContent=a==='blob'?'New sound ready — tap Play to check it.':a==='id'?'Has a recording.':'No recording yet. It will use the phone\'s voice until you record one.';
   $('#tAudRemove').hidden=!a;$('#tTrim').hidden=!a;
+  refreshVideoUI();
+}
+function refreshVideoUI(msg){
+  const k=draft?.vid?.kind;
+  $('#tVidPlay').hidden=$('#tVidRemove').hidden=$('#tVidSayField').hidden=!k;
+  $('#tVidStatus').textContent=msg||(k==='blob'?`New video ready${draft.vid.secs?` (${Math.round(draft.vid.secs)} s)`:''}. Tap Play to check it.`
+    :k==='id'?'Has a video. Tapping the tile plays it.':'Add a short video (up to a minute). Tapping the tile will play it.');
 }
 function openEditor(id){
   const b=cur();const t=id?b.tiles.find(x=>x.id===id):null;
   draft={id:t?.id||null,label:t?.label||'',color:t?.color||PALETTE[0],link:t?.link||'',type:t?.type||'',
     img:t?.imageId?{kind:'id',value:t.imageId}:t?.imageUrl?{kind:'url',value:t.imageUrl}:{kind:null},
-    aud:t&&voiceOf(t)?{kind:'id',value:voiceOf(t)}:{kind:null}};
+    aud:t&&voiceOf(t)?{kind:'id',value:voiceOf(t)}:{kind:null},
+    vid:t?.videoId?{kind:'id',value:t.videoId}:{kind:null}};
+  $('#tVidSay').checked=!t?.videoQuiet;
   $('#tTitle').textContent=t?'Edit tile':'New tile';
   $('#tLabel').value=draft.label;$('#tDelete').hidden=!t||isFT(b);$('#tMove').hidden=isFT(b);
   $('#symPanel').hidden=true;$('#symResults').innerHTML='';$('#symQ').value='';
@@ -452,11 +498,12 @@ $('#tLink').onchange=e=>{draft.link=e.target.value;$('#tQuietField').hidden=!dra
 $('#tUse').onchange=async e=>{
   const [bid,tid]=e.target.value.split('/'),src=state.boards.find(x=>x.id===bid)?.tiles.find(y=>y.id===tid);
   e.target.value='';if(!src||!draft)return;const d=draft;
-  const img=src.imageId?await mediaGet(src.imageId):null,v=voiceOf(src),aud=v?await mediaGet(v):null;
+  const img=src.imageId?await mediaGet(src.imageId):null,v=voiceOf(src),aud=v?await mediaGet(v):null,vid=src.videoId?await mediaGet(src.videoId):null;
   if(draft!==d)return;
   d.label=src.label||'';$('#tLabel').value=d.label;d.type=src.type||'';d.link=src.link&&src.link!==cur().id?src.link:'';$('#tLink').value=d.link;$('#tQuiet').checked=!!(d.link&&src.quiet);$('#tQuietField').hidden=!d.link;
   d.img=img?{kind:'blob',value:img}:src.imageUrl?{kind:'url',value:src.imageUrl}:{kind:null};d.imgSrc=img;d.crop=null;
   d.aud=aud?{kind:'blob',value:aud}:{kind:null};
+  d.vid=vid?{kind:'blob',value:vid}:{kind:null};$('#tVidSay').checked=!src.videoQuiet;
   setTypes();await refreshPreview();
   if(aud)$('#tAudStatus').textContent='Your recording from that tile comes with it.';
 };
@@ -473,6 +520,7 @@ async function moveOrCopy(copy){
     const n={...t,id:uid(),updatedAt:now};
     if(t.imageId){const blob=await mediaGet(t.imageId);if(blob){n.imageId=uid();await mediaPut(n.imageId,blob);}}
     const v=voiceOf(t);if(v){const blob=await mediaGet(v);if(blob){const nv=uid();await mediaPut(nv,blob);await setVoice(n.id,nv);}}
+    if(t.videoId){const blob=await mediaGet(t.videoId);if(blob){n.videoId=uid();await mediaPut(n.videoId,blob);}else delete n.videoId;}
     target.tiles.push(n);
   }else{
     src.tiles=src.tiles.filter(x=>x!==t);(src.deleted||(src.deleted={}))[t.id]=now;markDirty(src);
@@ -486,6 +534,66 @@ $('#tMove').onclick=()=>moveOrCopy(false);
 $('#tCopy').onclick=()=>moveOrCopy(true);
 let toastTimer=0;
 function toast(msg){const el=$('#toast');el.textContent=msg;el.hidden=false;clearTimeout(toastTimer);toastTimer=setTimeout(()=>el.hidden=true,2500);}
+/* ---------- video ---------- */
+const VIDEO={maxSeconds:60,keepBelow:6e6,maxSide:640,bitrate:1e6};
+let videoJob=Promise.resolve();
+async function videoDuration(v){
+  if(isFinite(v.duration)&&v.duration>0)return v.duration;
+  // Recorded WebM often reports no length until it has been seeked to the end.
+  await new Promise(r=>{v.ontimeupdate=()=>{v.ontimeupdate=null;r();};v.currentTime=1e7;setTimeout(r,3000);});
+  const d=v.duration;v.currentTime=0;return isFinite(d)?d:0;
+}
+const seek=(v,t)=>new Promise(r=>{v.onseeked=()=>{v.onseeked=null;r();};v.currentTime=t;setTimeout(r,3000);});
+// Shrinks a phone video by playing it once into a smaller canvas and recording that (takes as long as the clip).
+// Small MP4/WebM clips are kept as they are. Also grabs an early frame to use as the tile's picture.
+async function prepareVideo(file,progress){
+  const url=URL.createObjectURL(file),v=document.createElement('video');
+  v.src=url;v.playsInline=true;v.preload='auto';
+  try{
+    await new Promise((res,rej)=>{v.onloadeddata=res;v.onerror=()=>rej(new Error('Could not read that video.'));setTimeout(()=>rej(new Error('Could not read that video.')),15000);});
+    const dur=await videoDuration(v);
+    if(dur>VIDEO.maxSeconds+0.5)throw new Error(`That video is ${Math.round(dur)} seconds. Please choose one under a minute, or trim it first.`);
+    const s=Math.min(1,VIDEO.maxSide/Math.max(v.videoWidth,v.videoHeight)),w=Math.max(2,Math.round(v.videoWidth*s/2)*2),h=Math.max(2,Math.round(v.videoHeight*s/2)*2);
+    const c=document.createElement('canvas');c.width=w;c.height=h;const ctx=c.getContext('2d');
+    await seek(v,Math.min(0.3,(dur||1)/3));ctx.drawImage(v,0,0,w,h);
+    const poster=await new Promise(r=>c.toBlob(r,'image/jpeg',.85));
+    if(file.size<=VIDEO.keepBelow&&/^video\/(mp4|webm)/.test(file.type))return {blob:file,poster,secs:dur};
+    const mime=['video/mp4;codecs=avc1.42E01E,mp4a.40.2','video/mp4','video/webm;codecs=vp8,opus','video/webm'].find(m=>window.MediaRecorder?.isTypeSupported?.(m));
+    if(!mime)throw new Error('This browser can\'t prepare videos.');
+    const ac=new (window.AudioContext||window.webkitAudioContext)(),dest=ac.createMediaStreamDestination();
+    ac.createMediaElementSource(v).connect(dest);   // sound goes into the recording only, not out loud
+    const rec=new MediaRecorder(new MediaStream([...c.captureStream(30).getVideoTracks(),...dest.stream.getAudioTracks()]),
+      {mimeType:mime,videoBitsPerSecond:VIDEO.bitrate,audioBitsPerSecond:64000});
+    const chunks=[];rec.ondataavailable=e=>{if(e.data.size)chunks.push(e.data);};
+    await seek(v,0);await ac.resume().catch(()=>{});
+    const stopped=new Promise(r=>rec.onstop=r);rec.start(250);
+    let live=true;const draw=()=>{if(!live)return;ctx.drawImage(v,0,0,w,h);progress?.(dur?Math.min(1,v.currentTime/dur):0);
+      v.requestVideoFrameCallback?v.requestVideoFrameCallback(draw):requestAnimationFrame(draw);};
+    const ended=new Promise(r=>{v.onended=r;});
+    await v.play();draw();await ended;live=false;rec.stop();await stopped;ac.close().catch(()=>{});
+    return {blob:new Blob(chunks,{type:mime.split(';')[0]}),poster,secs:dur};
+  }finally{URL.revokeObjectURL(url);v.removeAttribute('src');}
+}
+async function takeVideo(file){
+  const d=draft;if(!file||!d)return;
+  $('#tVidRec').disabled=$('#tVidPick').disabled=true;refreshVideoUI('Preparing video…');
+  try{const r=await prepareVideo(file,p=>{if(draft===d)refreshVideoUI(`Preparing video… ${Math.round(p*100)}%`);});
+    if(draft!==d)return;
+    d.vid={kind:'blob',value:r.blob,secs:r.secs};
+    if(!d.img.kind&&r.poster){d.img={kind:'blob',value:r.poster};d.imgSrc=r.poster;d.crop=null;}
+    await refreshPreview();
+  }catch(e){if(draft===d)refreshVideoUI(e.name==='NotAllowedError'?'The phone blocked playing the video to prepare it. Tap Choose video and try again.':(e.message||'Could not use that video.'));}
+  finally{$('#tVidRec').disabled=$('#tVidPick').disabled=false;}
+}
+$('#tVidRec').onclick=()=>$('#fileVidCam').click();
+$('#tVidPick').onclick=()=>$('#fileVid').click();
+$('#fileVid').onchange=$('#fileVidCam').onchange=e=>{const f=e.target.files[0];e.target.value='';videoJob=takeVideo(f);};
+$('#tVidRemove').onclick=()=>{draft.vid={kind:null};refreshVideoUI();};
+$('#tVidPlay').onclick=async()=>{const k=draft.vid.kind;if(!k)return;
+  if(k==='id'){const u=await mediaURL(draft.vid.value);if(u)await showVideo(u);}
+  else{const u=URL.createObjectURL(draft.vid.value);await showVideo(u);URL.revokeObjectURL(u);}};
+// A tile's video is about to be replaced or deleted: also move its Drive copy to the trash.
+function trashVideo(b,vid){const f=b.videoFiles?.[vid];if(f){(state.trash||(state.trash=[])).push(f);delete b.videoFiles[vid];}}
 $('#tPhoto').onclick=()=>$('#fileImg').click();
 $('#tCam').onclick=()=>$('#fileCam').click();   // capture= opens the phone's camera directly
 $('#fileImg').onchange=$('#fileCam').onchange=async e=>{const f=e.target.files[0],fromCam=e.target.id==='fileCam';e.target.value='';if(!f)return;
@@ -658,13 +766,13 @@ $('#tCancel').onclick=()=>$('#tileDlg').close();
 $('#tileDlg').addEventListener('close',()=>{stopRecording();draft=null;});
 $('#tSave').onclick=async()=>{
   stopRecording();
-  await audioJob;
+  await audioJob;await videoJob;
   if(!draft)return;
   const label=draft.label.trim();
   if(!label&&!draft.img.kind){alert('Add a label or a picture.');return;}
   const b=cur();let t=draft.id?b.tiles.find(x=>x.id===draft.id):null;
   const isNew=!t;if(!t){t={id:uid()};b.tiles.push(t);}
-  const sig=()=>JSON.stringify([t.label||'',t.color||PALETTE[0],t.link||'',t.type||'',t.imageId||null,t.imageUrl||null,!!t.quiet]);
+  const sig=()=>JSON.stringify([t.label||'',t.color||PALETTE[0],t.link||'',t.type||'',t.imageId||null,t.imageUrl||null,!!t.quiet,t.videoId||null,!!t.videoQuiet]);
   const shared=sig();
   const oldImg=t.imageId,oldAud=voiceOf(t);
   t.label=label;t.color=draft.color;t.link=draft.link;t.type=draft.type;
@@ -676,13 +784,19 @@ $('#tSave').onclick=async()=>{
   if(draft.aud.kind==='blob'){const id=uid();await mediaPut(id,draft.aud.value);await setVoice(t.id,id);}
   else if(draft.aud.kind!=='id')await setVoice(t.id,null);
   if(oldImg&&oldImg!==t.imageId)await mediaDel(oldImg);
+  const oldVid=t.videoId;
+  if(draft.vid.kind==='blob'){t.videoId=uid();await mediaPut(t.videoId,draft.vid.value);}
+  else if(draft.vid.kind!=='id')delete t.videoId;
+  if(t.videoId&&!$('#tVidSay').checked)t.videoQuiet=true;else delete t.videoQuiet;
+  if(oldVid&&oldVid!==t.videoId){await mediaDel(oldVid);trashVideo(b,oldVid);}
   // Only sync when something shared changed, not when just the recording did.
   if(isNew||shared!==sig()){t.updatedAt=Date.now();markDirty(b);}
   await save();$('#tileDlg').close();render();
 };
 $('#tDelete').onclick=async()=>{const b=cur();const t=b.tiles.find(x=>x.id===draft.id);if(!t)return;
   if(!confirm(`Delete "${t.label||'this tile'}"?`))return;
-  await mediaDel(t.imageId);await setVoice(t.id,null);b.tiles=b.tiles.filter(x=>x!==t);
+  await mediaDel(t.imageId);await setVoice(t.id,null);if(t.videoId){await mediaDel(t.videoId);trashVideo(b,t.videoId);}
+  b.tiles=b.tiles.filter(x=>x!==t);
   (b.deleted||(b.deleted={}))[t.id]=Date.now();markDirty(b);await save();$('#tileDlg').close();render();};
 
 /* ---------- Google Drive sync ---------- */
@@ -797,7 +911,8 @@ function mergeBoards(local,remote){
   const order=[...first.tiles,...second.tiles].map(t=>t.id).filter((id,i,a)=>a.indexOf(id)===i&&tiles.has(id));
   const meta=(local.metaAt||0)>=(remote.metaAt||0)?local:remote;
   return {id:local.id,...((local.kind||remote.kind)?{kind:local.kind||remote.kind}:{}),name:meta.name,cols:meta.cols,metaAt:Math.max(local.metaAt||0,remote.metaAt||0),
-    orderAt:Math.max(local.orderAt||0,remote.orderAt||0),deleted,tiles:order.map(id=>tiles.get(id))};
+    orderAt:Math.max(local.orderAt||0,remote.orderAt||0),deleted,tiles:order.map(id=>tiles.get(id)),
+    ...((local.videoFiles||remote.videoFiles)?{videoFiles:{...(remote.videoFiles||{}),...(local.videoFiles||{})}}:{})};
 }
 const boardJSON=b=>{const {drive,...x}=b;return JSON.stringify(x);};
 async function syncBoard(b){
@@ -863,13 +978,15 @@ async function grant(id,email,role,notify,msg){
 async function shareLinkedBoards(){
   for(const b of state.boards){const d=b.drive;if(!d||d.readonly)continue;
     const linked=linkedBoards(b).filter(x=>x.drive&&!x.drive.readonly);
-    const sig=linked.map(x=>x.drive.fileId).sort().join();
+    // Everything that goes with this board: boards it links to, plus the videos on it and on them.
+    const files=[...linked.map(x=>x.drive.fileId),...[b,...linked].flatMap(boardVideos)];
+    const sig=[...new Set(files)].sort().join();
     if(sig===(d.linkSig??'')){continue;}
     try{
-      const people=linked.length?await userPerms(d.fileId):[];
-      for(const x of linked)if(people.length){
-        const have=new Set((await userPerms(x.drive.fileId)).map(p=>p.emailAddress.toLowerCase()));
-        for(const p of people)if(!have.has(p.emailAddress.toLowerCase()))await grant(x.drive.fileId,p.emailAddress,p.role,false);
+      const people=files.length?await userPerms(d.fileId):[];
+      for(const f of new Set(files))if(people.length){
+        const have=new Set((await userPerms(f)).map(p=>p.emailAddress.toLowerCase()));
+        for(const p of people)if(!have.has(p.emailAddress.toLowerCase()))await grant(f,p.emailAddress,p.role,false);
       }
       d.linkSig=sig;
     }catch(e){if(e.message==='auth'||e.message==='offline')throw e;}
@@ -888,10 +1005,13 @@ async function fetchLinkedBoards(){
     for(const id of todo){tried.add(id);
       try{await importBoard(id);}catch(e){if(e.message==='auth'||e.message==='offline')throw e;needPick.push(id);}}
   }
+  const nb=needPick.length,vids=await fetchVideos();needPick.push(...vids);
   const bn=$('#addBanner');
   if(needPick.length&&(bn.hidden||bn.dataset.kind==='links')){
     bn.dataset.kind='links';bn.dataset.id=needPick.join(',');
-    $('#addBannerText').textContent=needPick.length===1?'A linked board was shared with you.':`${needPick.length} linked boards were shared with you.`;
+    const part=(n,one,many)=>n?(n===1?one:`${n} ${many}`):'';
+    const what=[part(nb,'A linked board','linked boards'),part(vids.length,nb?'a video':'A new video',nb?'videos':'new videos')].filter(Boolean).join(' and ');
+    $('#addBannerText').textContent=`${what[0].toUpperCase()+what.slice(1)} ${needPick.length===1?'was':'were'} shared with you.`;
     bn.querySelector('button').textContent=needPick.length===1?'Add it':'Add them';bn.hidden=false;
   }else if(!needPick.length&&bn.dataset.kind==='links')bn.hidden=true;
 }
@@ -906,6 +1026,38 @@ async function driveFind(kind){
   do{const q=encodeURIComponent(`appProperties has { key='talkboard' and value='${kind}' } and trashed=false`);
     const r=await (await gfetch(`${API}/files?q=${q}&fields=nextPageToken,files(id,appProperties)&pageSize=1000${page?'&pageToken='+page:''}`)).json();
     out.push(...r.files);page=r.nextPageToken;}while(page);
+  return out;
+}
+/* Videos: each one is its own Drive file (a board file only lists them in videoFiles: video id → Drive file). */
+const boardVideos=b=>b.tiles.map(t=>b.videoFiles?.[t.videoId]).filter(Boolean);
+async function videoFolder(){
+  if(state.videoFolder)return state.videoFolder;
+  const found=await driveFind('videofolder');
+  if(found.length)return state.videoFolder=found[0].id;
+  const r=await (await gfetch(`${API}/files?fields=id`,{method:'POST',headers:{'Content-Type':'application/json'},
+    body:JSON.stringify({name:'B/Chat – videos',mimeType:'application/vnd.google-apps.folder',appProperties:{talkboard:'videofolder'}})})).json();
+  return state.videoFolder=r.id;
+}
+async function uploadVideos(){
+  for(const b of state.boards){if(!b.drive||b.drive.readonly)continue;
+    for(const t of b.tiles){if(!t.videoId||b.videoFiles?.[t.videoId])continue;
+      const blob=await mediaGet(t.videoId);if(!blob)continue;
+      let folder;try{folder=await videoFolder();}catch(e){if(e.message==='gone'){state.videoFolder=null;folder=await videoFolder();}else throw e;}
+      const type=blob.type||'video/mp4';
+      const m=multipart({name:`${t.label||'video'}.${/webm/.test(type)?'webm':'mp4'}`,parents:[folder],mimeType:type,
+        appProperties:{talkboard:'video',video:t.videoId}},blob);
+      const r=await (await gfetch(`${UP}/files?uploadType=multipart&fields=id`,{method:'POST',headers:{'Content-Type':m.type},body:m.body})).json();
+      (b.videoFiles||(b.videoFiles={}))[t.videoId]=r.id;markDirty(b);
+    }}
+}
+// Videos on your boards that aren't on this phone yet. Ones Google won't let the app open until they're
+// picked go into needPick (see the banner).
+async function fetchVideos(){
+  const out=[];
+  for(const b of state.boards)for(const t of b.tiles){const f=b.videoFiles?.[t.videoId];
+    if(!f||await mediaGet(t.videoId))continue;
+    try{const blob=await (await gfetch(`${API}/files/${f}?alt=media`)).blob();await mediaPut(t.videoId,blob);}
+    catch(e){if(e.message==='auth'||e.message==='offline')throw e;if(!state.dismissed?.[f])out.push(f);}}
   return out;
 }
 async function voiceFolder(){
@@ -953,7 +1105,7 @@ async function syncVoice(){
   state.voiceSyncedAt=Date.now();
 }
 async function gcMedia(){
-  const keep=new Set(Object.values(state.voice));for(const b of state.boards)for(const t of b.tiles)keep.add(t.imageId);
+  const keep=new Set(Object.values(state.voice));for(const b of state.boards)for(const t of b.tiles){keep.add(t.imageId);keep.add(t.videoId);}
   const keys=await idb('media','readonly',s=>s.getAllKeys());
   for(const k of keys)if(!keep.has(k))await mediaDel(k);
 }
@@ -968,7 +1120,7 @@ async function syncAll(interactive){
     await syncBoardList();
     list=state.boards.filter(b=>b.drive);
     for(const b of list){try{await syncBoard(b);}catch(e){if(e.message==='auth'||e.message==='offline')throw e;b.drive.error=e.message;}}
-    await shareLinkedBoards();await fetchLinkedBoards();
+    await uploadVideos();await shareLinkedBoards();await fetchLinkedBoards();
     let voiceErr=false;
     try{await syncVoice();state.voiceError='';}catch(e){if(e.message==='auth'||e.message==='offline')throw e;state.voiceError=e.message;voiceErr=true;}
     await save();await gcMedia();
@@ -1009,13 +1161,14 @@ async function shareBoard(){
   try{await getToken(true);
     await syncAll(false);                          // make sure every linked board is in Drive first
     const linked=linkedBoards(b).filter(x=>x.drive&&!x.drive.readonly);
-    const ids=[b.drive.fileId,...linked.map(x=>x.drive.fileId)];
+    const videos=[...new Set([b,...linked].flatMap(boardVideos))];
+    const ids=[b.drive.fileId,...linked.map(x=>x.drive.fileId),...videos];
     const link=`${location.origin}${location.pathname}?add=${ids.join(',')}`;
     const also=linked.length?`, plus ${linked.length===1?'the board it links to':`the ${linked.length} boards it links to`}`:'';
     const msg=`I shared the B/Chat board "${b.name}" with you${also}. Open this link on your phone to add ${linked.length?'them':'it'}: ${link}`;
-    for(const x of linked)await grant(x.drive.fileId,email,role,false);
+    for(const f of ids.slice(1))await grant(f,email,role,false);
     await grant(b.drive.fileId,email,role,true,msg);
-    b.drive.linkSig=ids.slice(1).sort().join();
+    b.drive.linkSig=[...new Set(ids.slice(1))].sort().join();
     $('#bShareEmail').value='';$('#bDriveStatus').textContent=`Shared with ${email}${linked.length?` along with ${linked.length} linked board${linked.length===1?'':'s'}`:''}. They'll get an email with a link.`;
   }catch(e){$('#bDriveStatus').textContent='Could not share: '+(ERRORS[e.message]||e.message);}
   $('#bShareGo').disabled=false;
@@ -1028,8 +1181,9 @@ async function addRemoteBoard(fileId){
   state.current=board.id;await save();setSyncState('ok');render();return true;
 }
 async function importBoard(fileId){
-  const meta=await (await gfetch(`${API}/files/${fileId}?fields=version,ownedByMe,trashed,capabilities(canEdit)`)).json();
+  const meta=await (await gfetch(`${API}/files/${fileId}?fields=version,mimeType,ownedByMe,trashed,capabilities(canEdit)`)).json();
   if(meta.trashed)throw new Error('gone');
+  if(/^video\//.test(meta.mimeType||''))throw new Error('video');
   const remote=await (await gfetch(`${API}/files/${fileId}?alt=media`)).json();if(remote.board)stripVoice(remote.board);
   if(remote.app!=='talkboard-board'||!remote.board)throw new Error('That file isn\'t a B/Chat board.');
   await unpackMedia(remote);
@@ -1044,13 +1198,13 @@ async function openPicker(ids){
   await getToken(true);
   if(!gapiReady)gapiReady=loadScript('https://apis.google.com/js/api.js').then(()=>new Promise(r=>gapi.load('picker',r))).catch(e=>{gapiReady=null;throw e;});
   await gapiReady;
-  const view=new google.picker.DocsView(google.picker.ViewId.DOCS).setMimeTypes('application/json').setMode(google.picker.DocsViewMode.LIST);
+  const view=new google.picker.DocsView(google.picker.ViewId.DOCS).setMimeTypes('application/json,video/mp4,video/webm,video/quicktime').setMode(google.picker.DocsViewMode.LIST);
   if(ids?.length)view.setFileIds(ids.join(','));
   new google.picker.PickerBuilder().addView(view).setOAuthToken(gToken).setDeveloperKey(GOOGLE.apiKey).setAppId(GOOGLE.appId)
     .enableFeature(google.picker.Feature.MULTISELECT_ENABLED)
-    .setTitle(ids?.length>1?'Select all the shared B/Chat boards':'Pick a shared B/Chat board').setCallback(async data=>{
+    .setTitle(ids?.length>1?'Select all of these to add them to B/Chat':'Pick a shared B/Chat board').setCallback(async data=>{
       if(data.action!==google.picker.Action.PICKED)return;
-      try{for(const doc of [...data.docs].reverse())await addRemoteBoard(doc.id);syncAll(false);}
+      try{for(const doc of [...data.docs].reverse())if(!/^video\//.test(doc.mimeType||''))await addRemoteBoard(doc.id);syncAll(false);}
       catch(e){alert(ERRORS[e.message]||e.message);}
     }).build().setVisible(true);
 }
@@ -1060,6 +1214,7 @@ async function addShared(ids){
   const left=[];
   // Last first, so the board the link was for (the first one) is the one left showing.
   for(const id of [...ids].reverse()){try{await addRemoteBoard(id);}catch(e){
+    if(e.message==='video')continue;   // the app can open it already; sync downloads it
     if(e.message!=='gone'&&e.message!=='denied'){alert(ERRORS[e.message]||e.message);return;}left.unshift(id);}}
   if(ids.length&&!left.length){syncAll(false);return;}
   // The app can only open files someone picked, so ask them to tap them once in Google's picker.
@@ -1070,7 +1225,7 @@ async function addShared(ids){
 const blobToDataURL=b=>new Promise(r=>{const f=new FileReader();f.onload=()=>r(f.result);f.readAsDataURL(b);});
 $('#bExport').onclick=async()=>{
   const media={};
-  for(const id of [...state.boards.flatMap(b=>b.tiles.map(t=>t.imageId)),...Object.values(state.voice)])
+  for(const id of [...state.boards.flatMap(b=>b.tiles.flatMap(t=>[t.imageId,t.videoId])),...Object.values(state.voice)])
     if(id){const blob=await mediaGet(id);if(blob)media[id]=await blobToDataURL(blob);}
   const out=new Blob([JSON.stringify({app:'talkboard',version:1,state,media})],{type:'application/json'});
   const a=document.createElement('a');a.href=URL.createObjectURL(out);
